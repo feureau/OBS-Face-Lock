@@ -30,3 +30,17 @@
 *.exe
 *.out
 *.app
+
+# Build & Dependency Caches
+build/
+build_*/
+.deps/
+stage/
+*.pdb
+*.ilk
+*.exp
+CMakeUserPresets.json
+.vs/
+
+# Third-party NVIDIA Maxine AR SDK clone
+third_party/maxine/

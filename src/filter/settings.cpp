@@ -1,0 +1,268 @@
+#include "filter/settings.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace face_lock {
+namespace {
+
+float sanitize_float(float val, float fallback, float min_v, float max_v) {
+  if (!std::isfinite(val)) {
+    return fallback;
+  }
+  return std::clamp(val, min_v, max_v);
+}
+
+int sanitize_int(int val, int min_v, int max_v) {
+  return std::clamp(val, min_v, max_v);
+}
+
+} // namespace
+
+void sanitize_settings(FilterSettings& s) {
+  s.schema_version = 1;
+  s.processing_mode = "same_frame";
+
+  s.target_x = sanitize_float(s.target_x, 0.5f, 0.0f, 1.0f);
+  s.target_y = sanitize_float(s.target_y, 0.5f, 0.0f, 1.0f);
+  s.zoom = sanitize_float(s.zoom, 1.0f, 1.0f, 4.0f);
+
+  s.smoothing = sanitize_float(s.smoothing, 0.0f, 0.0f, 1.0f);
+  s.deadzone = sanitize_float(s.deadzone, 0.0f, 0.0f, 0.25f);
+  s.adaptive_min_cutoff_hz = sanitize_float(s.adaptive_min_cutoff_hz, 2.0f, 0.1f, 30.0f);
+  s.adaptive_beta = sanitize_float(s.adaptive_beta, 5.0f, 0.0f, 50.0f);
+  s.smooth_response_ms = sanitize_int(s.smooth_response_ms, 20, 5000);
+
+  s.target_face_height = sanitize_float(s.target_face_height, 0.30f, 0.05f, 0.90f);
+  s.scale_min_correction = sanitize_float(s.scale_min_correction, 0.5f, 0.1f, 1.0f);
+  s.scale_max_correction = sanitize_float(s.scale_max_correction, 3.0f, 1.0f, 10.0f);
+  if (s.scale_min_correction > s.scale_max_correction) {
+    s.scale_min_correction = 0.5f;
+    s.scale_max_correction = 3.0f;
+  }
+  s.scale_smoothing = sanitize_float(s.scale_smoothing, 0.0f, 0.0f, 1.0f);
+
+  s.rotation_strength = sanitize_float(s.rotation_strength, 1.0f, 0.0f, 1.0f);
+  s.rotation_max_degrees = sanitize_float(s.rotation_max_degrees, 45.0f, 0.0f, 180.0f);
+  s.rotation_smoothing = sanitize_float(s.rotation_smoothing, 0.0f, 0.0f, 1.0f);
+
+  s.max_tracked_people = sanitize_int(s.max_tracked_people, 2, 8);
+  s.speaker_confirmation_ms = sanitize_int(s.speaker_confirmation_ms, 50, 5000);
+  s.minimum_target_hold_ms = sanitize_int(s.minimum_target_hold_ms, 0, 10000);
+  s.silence_hold_ms = sanitize_int(s.silence_hold_ms, 0, 30000);
+  s.transition_duration_ms = sanitize_int(s.transition_duration_ms, 50, 5000);
+
+  s.asd_fps = sanitize_int(s.asd_fps, 10, 60);
+  if (s.asd_sample_rate != 16000 && s.asd_sample_rate != 44100 && s.asd_sample_rate != 48000) {
+    s.asd_sample_rate = 16000;
+  }
+
+  if (s.detection_resolution != 320 && s.detection_resolution != 640 &&
+      s.detection_resolution != 960 && s.detection_resolution != 1280 &&
+      s.detection_resolution != 0) {
+    s.detection_resolution = 640;
+  }
+  s.detection_interval = sanitize_int(s.detection_interval, 1, 30);
+  if (s.landmark_count != 68 && s.landmark_count != 126) {
+    s.landmark_count = 68;
+  }
+
+  s.lost_face_hold_ms = sanitize_int(s.lost_face_hold_ms, 0, 10000);
+  s.lost_face_return_ms = sanitize_int(s.lost_face_return_ms, 0, 5000);
+
+  s.output_width = sanitize_int(s.output_width, 16, 16384);
+  s.output_height = sanitize_int(s.output_height, 16, 16384);
+}
+
+std::pair<uint32_t, uint32_t> resolve_output_dimensions(const FilterSettings& s,
+                                                        uint32_t source_width,
+                                                        uint32_t source_height) {
+  switch (s.output_resolution) {
+    case OutputResolutionPreset::P1080:
+      return {1920u, 1080u};
+    case OutputResolutionPreset::P1440:
+      return {2560u, 1440u};
+    case OutputResolutionPreset::P2160:
+      return {3840u, 2160u};
+    case OutputResolutionPreset::Vertical1080:
+      return {1080u, 1920u};
+    case OutputResolutionPreset::Custom:
+      return {static_cast<uint32_t>(std::clamp(s.output_width, 16, 16384)),
+              static_cast<uint32_t>(std::clamp(s.output_height, 16, 16384))};
+    case OutputResolutionPreset::Source:
+    default:
+      return {source_width, source_height};
+  }
+}
+
+const char* to_string(EdgeHandling v) {
+  switch (v) {
+    case EdgeHandling::Transparent: return "transparent";
+    case EdgeHandling::Black: return "black";
+    case EdgeHandling::Clamp: return "clamp";
+  }
+  return "transparent";
+}
+
+const char* to_string(TrackingMode v) {
+  switch (v) {
+    case TrackingMode::HardLock: return "hard_lock";
+    case TrackingMode::AdaptiveLock: return "adaptive_lock";
+    case TrackingMode::SmoothFollow: return "smooth_follow";
+  }
+  return "hard_lock";
+}
+
+const char* to_string(TrackingAnchor v) {
+  switch (v) {
+    case TrackingAnchor::WeightedLandmarks: return "weighted_landmarks";
+    case TrackingAnchor::NoseBridge: return "nose_bridge";
+    case TrackingAnchor::EyeMidpoint: return "eye_midpoint";
+    case TrackingAnchor::BoundingBoxCenter: return "bounding_box_center";
+  }
+  return "weighted_landmarks";
+}
+
+const char* to_string(ScaleReference v) {
+  switch (v) {
+    case ScaleReference::CaptureCurrent: return "capture_current";
+    case ScaleReference::CustomFaceSize: return "custom_face_size";
+  }
+  return "capture_current";
+}
+
+const char* to_string(RotationReference v) {
+  switch (v) {
+    case RotationReference::Upright: return "upright";
+    case RotationReference::CaptureCurrent: return "capture_current";
+  }
+  return "upright";
+}
+
+const char* to_string(TargetSelection v) {
+  switch (v) {
+    case TargetSelection::ActiveSpeaker: return "active_speaker";
+    case TargetSelection::Manual: return "manual";
+    case TargetSelection::LargestFace: return "largest_face";
+    case TargetSelection::ClosestToCenter: return "closest_to_center";
+    case TargetSelection::Leftmost: return "leftmost";
+    case TargetSelection::Rightmost: return "rightmost";
+  }
+  return "active_speaker";
+}
+
+const char* to_string(LostFaceAction v) {
+  switch (v) {
+    case LostFaceAction::ReturnToBaseline: return "return_to_baseline";
+    case LostFaceAction::HoldForever: return "hold_forever";
+  }
+  return "return_to_baseline";
+}
+
+const char* to_string(SwitchTransition v) {
+  switch (v) {
+    case SwitchTransition::Instant: return "instant";
+    case SwitchTransition::Smooth: return "smooth";
+  }
+  return "instant";
+}
+
+const char* to_string(OutputResolutionPreset v) {
+  switch (v) {
+    case OutputResolutionPreset::Source: return "source";
+    case OutputResolutionPreset::P1080: return "1080p";
+    case OutputResolutionPreset::P1440: return "1440p";
+    case OutputResolutionPreset::P2160: return "2160p";
+    case OutputResolutionPreset::Vertical1080: return "vertical_1080";
+    case OutputResolutionPreset::Custom: return "custom";
+  }
+  return "source";
+}
+
+const char* to_string(DiagnosticMode v) {
+  switch (v) {
+    case DiagnosticMode::FullStabilization: return "full_stabilization";
+    case DiagnosticMode::NativePassthrough: return "native_passthrough";
+    case DiagnosticMode::CapturedTexturePassthrough: return "captured_passthrough";
+    case DiagnosticMode::DownscaledInputPreview: return "downscaled_preview";
+    case DiagnosticMode::ForcedTranslation200Px: return "forced_translation_200px";
+    case DiagnosticMode::LandmarkOverlay: return "landmark_overlay";
+    case DiagnosticMode::AnchorOverlay: return "anchor_overlay";
+  }
+  return "full_stabilization";
+}
+
+EdgeHandling parse_edge_handling(std::string_view str) {
+  if (str == "black") return EdgeHandling::Black;
+  if (str == "clamp") return EdgeHandling::Clamp;
+  return EdgeHandling::Transparent;
+}
+
+TrackingMode parse_tracking_mode(std::string_view str) {
+  if (str == "adaptive_lock") return TrackingMode::AdaptiveLock;
+  if (str == "smooth_follow") return TrackingMode::SmoothFollow;
+  return TrackingMode::HardLock;
+}
+
+TrackingAnchor parse_tracking_anchor(std::string_view str) {
+  if (str == "nose_bridge") return TrackingAnchor::NoseBridge;
+  if (str == "eye_midpoint") return TrackingAnchor::EyeMidpoint;
+  if (str == "bounding_box_center") return TrackingAnchor::BoundingBoxCenter;
+  return TrackingAnchor::WeightedLandmarks;
+}
+
+ScaleReference parse_scale_reference(std::string_view str) {
+  if (str == "custom_face_size") return ScaleReference::CustomFaceSize;
+  return ScaleReference::CaptureCurrent;
+}
+
+RotationReference parse_rotation_reference(std::string_view str) {
+  if (str == "capture_current") return RotationReference::CaptureCurrent;
+  return RotationReference::Upright;
+}
+
+TargetSelection parse_target_selection(std::string_view str) {
+  if (str == "manual") return TargetSelection::Manual;
+  if (str == "largest_face") return TargetSelection::LargestFace;
+  if (str == "closest_to_center") return TargetSelection::ClosestToCenter;
+  if (str == "leftmost") return TargetSelection::Leftmost;
+  if (str == "rightmost") return TargetSelection::Rightmost;
+  return TargetSelection::ActiveSpeaker;
+}
+
+LostFaceAction parse_lost_face_action(std::string_view str) {
+  if (str == "hold_forever") return LostFaceAction::HoldForever;
+  return LostFaceAction::ReturnToBaseline;
+}
+
+SwitchTransition parse_switch_transition(std::string_view str) {
+  if (str == "smooth") return SwitchTransition::Smooth;
+  return SwitchTransition::Instant;
+}
+
+OutputResolutionPreset parse_output_resolution(std::string_view str) {
+  if (str == "1080p") return OutputResolutionPreset::P1080;
+  if (str == "1440p") return OutputResolutionPreset::P1440;
+  if (str == "2160p") return OutputResolutionPreset::P2160;
+  if (str == "vertical_1080") return OutputResolutionPreset::Vertical1080;
+  if (str == "custom") return OutputResolutionPreset::Custom;
+  return OutputResolutionPreset::Source;
+}
+
+DiagnosticMode parse_diagnostic_mode(std::string_view str) {
+  if (str == "native_passthrough") return DiagnosticMode::NativePassthrough;
+  if (str == "captured_passthrough") return DiagnosticMode::CapturedTexturePassthrough;
+  if (str == "downscaled_preview") return DiagnosticMode::DownscaledInputPreview;
+  if (str == "forced_translation_200px") return DiagnosticMode::ForcedTranslation200Px;
+  if (str == "landmark_overlay") return DiagnosticMode::LandmarkOverlay;
+  if (str == "anchor_overlay") return DiagnosticMode::AnchorOverlay;
+  return DiagnosticMode::FullStabilization;
+}
+
+std::string_view normalize_legacy_setting_key(std::string_view key) {
+  if (key == "lock_face_size") return "lock_scale";
+  if (key == "stabilize_rotation") return "lock_rotation";
+  return key;
+}
+
+} // namespace face_lock

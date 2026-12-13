@@ -1,9 +1,13 @@
 # OBS Face Lock — Codex implementation handover
 
-**Specification:** v1.0 · 13 December 2026  
+**Specification:** v1.1 · 13 December 2026 (Backend revision: Legacy AR SDK v0.8.7 baseline + optional Modern NGC SDK for ASD)  
 **Working project / plugin ID:** `obs-face-lock` · filter ID `obs_face_lock_filter`  
 **Target:** Native OBS Studio video effect filter, Windows x64, NVIDIA RTX, Direct3D 11  
-**Status:** Approved functional direction; implementation and hardware validation pending.
+**Status:** Gates G0–G1 complete; Gate G2 in progress with Legacy NVIDIA AR SDK v0.8.7 (`third_party/maxine` @ `f54db7ecaa0534b696d6194ac7252fc39e4d94a1`).
+
+> **v1.1 Backend Revision Note (13 Dec 2026):**  
+> - **Baseline backend (Gates G2–G3):** Legacy NVIDIA AR SDK v0.8.7. Developer headers are auto-discovered from `third_party/maxine/nvar/include` (excluded from Git; pinned commit `f54db7ecaa0534b696d6194ac7252fc39e4d94a1`) and runtime DLLs/models are auto-discovered from `NV_AR_SDK_PATH` or `%ProgramFiles%\NVIDIA Corporation\NVIDIA AR SDK`. `MAXINE_ROOT` and the modern NGC SDK are **not** required for Gate G2.  
+> - **Optional advanced backend (Gate G4+):** The modern Maxine NGC SDK is retained as a separate optional backend for features unavailable in v0.8.7, such as `NvAR_Feature_ActiveSpeakerDetection`.
 
 ## 0. Instructions for Codex
 

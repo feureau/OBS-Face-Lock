@@ -1,0 +1,35 @@
+{
+  "schema_version": 2,
+  "project": "obs-face-lock",
+  "gate": "G2",
+  "obs_plugintemplate_commit": "3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc",
+  "buildspec_obs_studio_version": "31.1.1",
+  "buildspec_prebuilt_version": "2025-07-11",
+  "maxine_backends": {
+    "baseline_legacy_ar_sdk": {
+      "version": "0.8.7.0",
+      "repo": "https://github.com/NVIDIA-Maxine/Maxine-AR-SDK",
+      "commit": "f54db7ecaa0534b696d6194ac7252fc39e4d94a1",
+      "headers_dir": "third_party/maxine/nvar/include",
+      "runtime_dir": "C:/Program Files/NVIDIA Corporation/NVIDIA AR SDK",
+      "maxine_root_required": false,
+      "features": ["FaceBoxDetection", "LandmarkDetection (68/126)", "D3D11-CUDA NvCVImage interop"]
+    },
+    "optional_modern_ngc_sdk": {
+      "installed": false,
+      "required_for_g2": false,
+      "intended_features": ["ActiveSpeakerDetection (Gate G4)"]
+    }
+  },
+  "local_verified": {
+    "obs_studio_runtime": "33.0.3",
+    "vs_build_tools": "17.14.37710.0",
+    "msvc_toolset": "14.44.35207",
+    "windows_sdk": "10.0.26100.0",
+    "cmake": "3.31.6-msvc6",
+    "gpu": "NVIDIA GeForce RTX 4070 SUPER",
+    "gpu_compute_cap": "8.9",
+    "nvidia_driver": "617.42",
+    "cuda_path": "13.1"
+  }
+}

@@ -1,0 +1,895 @@
+#include "filter/face-lock-filter.hpp"
+
+#include "gpu/d3d11-interop.hpp"
+#include "maxine/landmark-tracker.hpp"
+#include "maxine/sdk-loader.hpp"
+#include "tracking/face-geometry.hpp"
+#include "tracking/landmark-anchor.hpp"
+#include "tracking/motion-filter.hpp"
+#include "tracking/transform.hpp"
+#include "ui/properties.hpp"
+
+#include <graphics/graphics.h>
+#include <graphics/vec4.h>
+#include <plugin-support.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <mutex>
+#include <string>
+
+namespace face_lock {
+namespace {
+
+constexpr enum gs_color_space kPreferredSpaces[] = {
+    GS_CS_SRGB,
+    GS_CS_SRGB_16F,
+    GS_CS_709_EXTENDED,
+};
+
+const char* color_space_name(enum gs_color_space cs) {
+  switch (cs) {
+    case GS_CS_SRGB: return "GS_CS_SRGB";
+    case GS_CS_SRGB_16F: return "GS_CS_SRGB_16F";
+    case GS_CS_709_EXTENDED: return "GS_CS_709_EXTENDED";
+    case GS_CS_709_SCRGB: return "GS_CS_709_SCRGB";
+    default: return "UNKNOWN";
+  }
+}
+
+const char* color_format_name(enum gs_color_format fmt) {
+  switch (fmt) {
+    case GS_RGBA: return "GS_RGBA";
+    case GS_BGRA: return "GS_BGRA";
+    case GS_BGRA_UNORM: return "GS_BGRA_UNORM";
+    case GS_RGBA_UNORM: return "GS_RGBA_UNORM";
+    case GS_RGBA16F: return "GS_RGBA16F";
+    case GS_RGBA32F: return "GS_RGBA32F";
+    default: return "OTHER";
+  }
+}
+
+const char* tracking_state_name(TrackingState st) {
+  switch (st) {
+    case TrackingState::Uninitialized: return "Uninitialized";
+    case TrackingState::Acquiring: return "Acquiring";
+    case TrackingState::Tracking: return "Tracking";
+    case TrackingState::Holding: return "Holding";
+    case TrackingState::Returning: return "Returning";
+    case TrackingState::Unavailable: return "Unavailable";
+    case TrackingState::Error: return "Error";
+  }
+  return "Unknown";
+}
+
+float compute_color_space_multiplier(enum gs_color_space current_space,
+                                     enum gs_color_space source_space) {
+  if (current_space == GS_CS_709_EXTENDED &&
+      (source_space == GS_CS_SRGB || source_space == GS_CS_SRGB_16F)) {
+    return obs_get_video_sdr_white_level() / 80.0f;
+  }
+  if ((current_space == GS_CS_SRGB || current_space == GS_CS_SRGB_16F) &&
+      source_space == GS_CS_709_EXTENDED) {
+    return 80.0f / obs_get_video_sdr_white_level();
+  }
+  return 1.0f;
+}
+
+Vec2 apply_forward(const Transform& t, Vec2 p) {
+  return {
+      t.linear.m00 * p.x + t.linear.m01 * p.y + t.translation.x,
+      t.linear.m10 * p.x + t.linear.m11 * p.y + t.translation.y,
+  };
+}
+
+void draw_solid_rect(gs_effect_t* solid, gs_eparam_t* color_param,
+                     float x, float y, float w, float h,
+                     float r, float g, float b, float a) {
+  if (w <= 0.0f || h <= 0.0f) return;
+  struct vec4 c{r, g, b, a};
+  gs_effect_set_vec4(color_param, &c);
+  gs_matrix_push();
+  gs_matrix_translate3f(x, y, 0.0f);
+  while (gs_effect_loop(solid, "Solid")) {
+    gs_draw_sprite(nullptr, 0, static_cast<uint32_t>(std::max(1.0f, w)),
+                   static_cast<uint32_t>(std::max(1.0f, h)));
+  }
+  gs_matrix_pop();
+}
+
+void draw_crosshair(gs_effect_t* solid, gs_eparam_t* color_param,
+                    Vec2 pt, float radius, float thickness,
+                    float r, float g, float b, float a) {
+  draw_solid_rect(solid, color_param, pt.x - radius, pt.y - thickness * 0.5f,
+                  radius * 2.0f, thickness, r, g, b, a);
+  draw_solid_rect(solid, color_param, pt.x - thickness * 0.5f, pt.y - radius,
+                  thickness, radius * 2.0f, r, g, b, a);
+}
+
+void draw_rect_outline(gs_effect_t* solid, gs_eparam_t* color_param,
+                       const RectF& box, float thickness,
+                       float r, float g, float b, float a) {
+  if (box.width <= 1.0f || box.height <= 1.0f) return;
+  draw_solid_rect(solid, color_param, box.x, box.y, box.width, thickness, r, g, b, a);
+  draw_solid_rect(solid, color_param, box.x, box.y + box.height - thickness, box.width, thickness, r, g, b, a);
+  draw_solid_rect(solid, color_param, box.x, box.y, thickness, box.height, r, g, b, a);
+  draw_solid_rect(solid, color_param, box.x + box.width - thickness, box.y, thickness, box.height, r, g, b, a);
+}
+
+struct DiagnosticSnapshot {
+  enum gs_color_space source_space = GS_CS_SRGB;
+  enum gs_color_space output_space = GS_CS_SRGB;
+  enum gs_color_format capture_format = GS_RGBA;
+  uint32_t src_w = 0;
+  uint32_t src_h = 0;
+  uint32_t det_w = 0;
+  uint32_t det_h = 0;
+  uint32_t out_w = 0;
+  uint32_t out_h = 0;
+  bool interop_ok = false;
+  bool tracker_ok = false;
+  uint32_t detected_faces = 0;
+  size_t landmark_count = 0;
+  float quality = 0.0f;
+  float anchor_confidence = 0.0f;
+  Vec2 raw_anchor_px{};
+  Vec2 src_anchor_px{};
+  Vec2 target_px{};
+  Transform xform{};
+  TrackingState state = TrackingState::Uninitialized;
+  std::string fallback_reason;
+  double inference_ms = 0.0;
+  double total_ms = 0.0;
+};
+
+struct FaceLockFilter {
+  obs_source_t* context = nullptr;
+
+  std::mutex settings_mutex;
+  FilterSettings settings{};
+  uint64_t settings_version = 0;
+
+  gs_effect_t* stabilize_effect = nullptr;
+  gs_effect_t* downscale_effect = nullptr;
+  gs_texrender_t* capture_texrender = nullptr;
+  gs_texrender_t* downscale_texrender = nullptr;
+
+  gs_eparam_t* param_image = nullptr;
+  gs_eparam_t* param_source_size = nullptr;
+  gs_eparam_t* param_output_size = nullptr;
+  gs_eparam_t* param_inv_row0 = nullptr;
+  gs_eparam_t* param_inv_row1 = nullptr;
+  gs_eparam_t* param_inv_offset = nullptr;
+  gs_eparam_t* param_border_alpha = nullptr;
+  gs_eparam_t* param_multiplier = nullptr;
+
+  gs_eparam_t* param_downscale_image = nullptr;
+
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  ScaleLockController scale_ctrl;
+  RollLockController roll_ctrl;
+  MotionController motion_ctrl;
+
+  uint64_t epoch = 1;
+  uint64_t render_tick = 1;
+  uint32_t last_source_w = 0;
+  uint32_t last_source_h = 0;
+
+  // Same-tick render cache
+  uint64_t cached_render_tick = 0;
+  uint64_t cached_settings_version = 0;
+  uint32_t cached_src_w = 0;
+  uint32_t cached_src_h = 0;
+  uint32_t cached_out_w = 0;
+  uint32_t cached_out_h = 0;
+  enum gs_color_space cached_source_space = GS_CS_SRGB;
+  Transform cached_transform{};
+  FaceSample last_sample{};
+  Geometry last_geometry{};
+  bool has_last_geometry = false;
+  DiagnosticSnapshot last_diag{};
+
+  // Interval cache (when detection_interval > 1)
+  uint64_t frame_counter = 0;
+
+  std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point last_log_time{};
+  bool logged_runtime_error = false;
+  bool is_d3d11 = false;
+
+  RuntimeStatus runtime_status{};
+};
+
+const char* filter_get_name(void* /*type_data*/) {
+  const char* name = obs_module_text("FaceLock.FilterName");
+  return (name && *name) ? name : "Face Lock (NVIDIA Maxine)";
+}
+
+void filter_get_defaults(obs_data_t* settings) {
+  populate_filter_defaults(settings);
+}
+
+void filter_update(void* data, obs_data_t* settings) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter) return;
+  const FilterSettings next = read_filter_settings(settings);
+  {
+    std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    filter->settings = next;
+    ++filter->settings_version;
+  }
+  if (!MaxineSdkLoader::instance().capabilities().available && !next.maxine_root.empty()) {
+    MaxineSdkLoader::instance().initialize(next.maxine_root);
+  }
+}
+
+void* filter_create(obs_data_t* settings, obs_source_t* source) {
+  auto* filter = new FaceLockFilter();
+  filter->context = source;
+  filter_update(filter, settings);
+
+  FilterSettings init_settings;
+  {
+    std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    init_settings = filter->settings;
+  }
+
+  auto& loader = MaxineSdkLoader::instance();
+  loader.initialize(init_settings.maxine_root);
+
+  obs_enter_graphics();
+  filter->is_d3d11 = (gs_get_device_type() == GS_DEVICE_DIRECT3D_11);
+
+  if (char* effect_path = obs_module_file("effects/stabilize.effect")) {
+    char* errors = nullptr;
+    filter->stabilize_effect = gs_effect_create_from_file(effect_path, &errors);
+    if (!filter->stabilize_effect) {
+      obs_log(LOG_ERROR, "Failed to load stabilize.effect: %s", errors ? errors : "unknown");
+    }
+    bfree(errors);
+    bfree(effect_path);
+  }
+
+  if (char* downscale_path = obs_module_file("effects/downscale.effect")) {
+    char* errors = nullptr;
+    filter->downscale_effect = gs_effect_create_from_file(downscale_path, &errors);
+    if (!filter->downscale_effect) {
+      obs_log(LOG_ERROR, "Failed to load downscale.effect: %s", errors ? errors : "unknown");
+    }
+    bfree(errors);
+    bfree(downscale_path);
+  }
+
+  if (filter->stabilize_effect) {
+    filter->param_image = gs_effect_get_param_by_name(filter->stabilize_effect, "image");
+    filter->param_source_size = gs_effect_get_param_by_name(filter->stabilize_effect, "source_size");
+    filter->param_output_size = gs_effect_get_param_by_name(filter->stabilize_effect, "output_size");
+    filter->param_inv_row0 = gs_effect_get_param_by_name(filter->stabilize_effect, "inv_row0");
+    filter->param_inv_row1 = gs_effect_get_param_by_name(filter->stabilize_effect, "inv_row1");
+    filter->param_inv_offset = gs_effect_get_param_by_name(filter->stabilize_effect, "inv_offset");
+    filter->param_border_alpha = gs_effect_get_param_by_name(filter->stabilize_effect, "border_alpha");
+    filter->param_multiplier = gs_effect_get_param_by_name(filter->stabilize_effect, "multiplier");
+  }
+  if (filter->downscale_effect) {
+    filter->param_downscale_image = gs_effect_get_param_by_name(filter->downscale_effect, "image");
+  }
+
+  filter->capture_texrender = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+  // CRITICAL: GS_BGRA_UNORM creates DXGI_FORMAT_B8G8R8A8_UNORM (non-typeless),
+  // required by NvCVImage_InitFromD3D11Texture. GS_BGRA creates _TYPELESS and fails.
+  filter->downscale_texrender = gs_texrender_create(GS_BGRA_UNORM, GS_ZS_NONE);
+  obs_leave_graphics();
+
+  const auto& caps = loader.capabilities();
+  if (!filter->is_d3d11) {
+    filter->runtime_status.sdk_available = false;
+    filter->runtime_status.backend_message =
+        "OBS renderer is not Direct3D 11; Face Lock requires Direct3D 11 (pass-through)";
+  } else {
+    filter->runtime_status.sdk_available = caps.available;
+    filter->runtime_status.backend_message = caps.status_message;
+  }
+  obs_log(LOG_INFO, "Backend status: %s (sdk_version=%s runtime_dir=%s)",
+          filter->runtime_status.backend_message.c_str(),
+          caps.sdk_version.c_str(),
+          caps.runtime_dir.c_str());
+
+  return filter;
+}
+
+void filter_destroy(void* data) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter) return;
+
+  obs_enter_graphics();
+  filter->tracker.release();
+  filter->interop.release();
+
+  if (filter->downscale_texrender) {
+    gs_texrender_destroy(filter->downscale_texrender);
+    filter->downscale_texrender = nullptr;
+  }
+  if (filter->capture_texrender) {
+    gs_texrender_destroy(filter->capture_texrender);
+    filter->capture_texrender = nullptr;
+  }
+  if (filter->downscale_effect) {
+    gs_effect_destroy(filter->downscale_effect);
+    filter->downscale_effect = nullptr;
+  }
+  if (filter->stabilize_effect) {
+    gs_effect_destroy(filter->stabilize_effect);
+    filter->stabilize_effect = nullptr;
+  }
+  obs_leave_graphics();
+
+  delete filter;
+}
+
+obs_properties_t* filter_get_properties(void* data) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  const RuntimeStatus status = filter ? filter->runtime_status : RuntimeStatus{};
+  return create_filter_properties(status);
+}
+
+void filter_video_tick(void* data, float /*seconds*/) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter) return;
+  ++filter->render_tick;
+}
+
+uint32_t filter_get_width(void* data) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter || !filter->context) return 0;
+  obs_source_t* target = obs_filter_get_target(filter->context);
+  if (!target) return 0;
+  const uint32_t src_w = obs_source_get_base_width(target);
+  const uint32_t src_h = obs_source_get_base_height(target);
+  FilterSettings s;
+  {
+    std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    s = filter->settings;
+  }
+  if (!s.enabled || s.diagnostic_mode == DiagnosticMode::NativePassthrough) return src_w;
+  return resolve_output_dimensions(s, src_w, src_h).first;
+}
+
+uint32_t filter_get_height(void* data) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter || !filter->context) return 0;
+  obs_source_t* target = obs_filter_get_target(filter->context);
+  if (!target) return 0;
+  const uint32_t src_w = obs_source_get_base_width(target);
+  const uint32_t src_h = obs_source_get_base_height(target);
+  FilterSettings s;
+  {
+    std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    s = filter->settings;
+  }
+  if (!s.enabled || s.diagnostic_mode == DiagnosticMode::NativePassthrough) return src_h;
+  return resolve_output_dimensions(s, src_w, src_h).second;
+}
+
+enum gs_color_space filter_get_color_space(void* data,
+                                           size_t count,
+                                           const enum gs_color_space* preferred_spaces) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter || !filter->context) {
+    return (count > 0 && preferred_spaces) ? preferred_spaces[0] : GS_CS_SRGB;
+  }
+
+  obs_source_t* target = obs_filter_get_target(filter->context);
+  if (!target) {
+    return (count > 0 && preferred_spaces) ? preferred_spaces[0] : GS_CS_SRGB;
+  }
+
+  FilterSettings s;
+  {
+    std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    s = filter->settings;
+  }
+  if (!s.enabled || s.diagnostic_mode == DiagnosticMode::NativePassthrough) {
+    return obs_source_get_color_space(target, count, preferred_spaces);
+  }
+
+  const enum gs_color_space source_space =
+      obs_source_get_color_space(target, sizeof(kPreferredSpaces) / sizeof(kPreferredSpaces[0]),
+                                 kPreferredSpaces);
+  enum gs_color_space space = source_space;
+  for (size_t i = 0; i < count; ++i) {
+    space = preferred_spaces[i];
+    if (space == source_space) break;
+  }
+  return space;
+}
+
+void log_diagnostics_if_needed(FaceLockFilter* filter,
+                               const FilterSettings& s,
+                               const DiagnosticSnapshot& diag,
+                               bool force_error_log) {
+  const auto now = std::chrono::steady_clock::now();
+  const bool periodic = s.performance_logging &&
+                        (now - filter->last_log_time >= std::chrono::seconds(2));
+  if (!force_error_log && !periodic) return;
+  if (periodic) filter->last_log_time = now;
+
+  const auto& caps = MaxineSdkLoader::instance().capabilities();
+  obs_log(force_error_log ? LOG_WARNING : LOG_INFO,
+          "[diag] sdk=%s avail=%d adapter=\"%s\" src=%ux%u (%s/%s) det=%ux%u(BGRA_UNORM) "
+          "out=%ux%u(%s) interop=%d(fmt=%d,st=%d) nvar=%d(st=%d) faces=%u lm=%zu "
+          "qual=%.3f anchor_conf=%.3f raw=(%.1f,%.1f) src_a=(%.1f,%.1f) tgt=(%.1f,%.1f) "
+          "D=(%.1f,%.1f) scale=%.3f state=%s fallback=\"%s\" infer=%.2fms total=%.2fms",
+          caps.sdk_version.c_str(), caps.available ? 1 : 0,
+          filter->interop.adapter_name().c_str(),
+          diag.src_w, diag.src_h, color_space_name(diag.source_space),
+          color_format_name(diag.capture_format),
+          diag.det_w, diag.det_h,
+          diag.out_w, diag.out_h, color_space_name(diag.output_space),
+          diag.interop_ok ? 1 : 0, static_cast<int>(filter->interop.last_dxgi_format()),
+          static_cast<int>(filter->interop.last_nvcv_status()),
+          diag.tracker_ok ? 1 : 0, static_cast<int>(filter->tracker.last_status()),
+          diag.detected_faces, diag.landmark_count,
+          diag.quality, diag.anchor_confidence,
+          diag.raw_anchor_px.x, diag.raw_anchor_px.y,
+          diag.src_anchor_px.x, diag.src_anchor_px.y,
+          diag.target_px.x, diag.target_px.y,
+          diag.xform.translation.x, diag.xform.translation.y,
+          std::hypot(diag.xform.linear.m00, diag.xform.linear.m10),
+          tracking_state_name(diag.state),
+          diag.fallback_reason.c_str(),
+          diag.inference_ms, diag.total_ms);
+}
+
+Transform run_same_frame_tracking(FaceLockFilter* filter,
+                                  gs_texture_t* src_tex,
+                                  uint32_t src_w,
+                                  uint32_t src_h,
+                                  uint32_t out_w,
+                                  uint32_t out_h,
+                                  enum gs_color_space source_space,
+                                  enum gs_color_format capture_format,
+                                  const FilterSettings& s,
+                                  DiagnosticSnapshot& diag) {
+  const auto t_start = std::chrono::steady_clock::now();
+  const int64_t timestamp_ns =
+      std::chrono::duration_cast<std::chrono::nanoseconds>(t_start - filter->start_time).count();
+
+  diag.source_space = source_space;
+  diag.output_space = gs_get_color_space();
+  diag.capture_format = capture_format;
+  diag.src_w = src_w;
+  diag.src_h = src_h;
+  diag.out_w = out_w;
+  diag.out_h = out_h;
+  diag.target_px = {s.target_x * static_cast<float>(out_w),
+                    s.target_y * static_cast<float>(out_h)};
+
+  auto& loader = MaxineSdkLoader::instance();
+  if (!filter->is_d3d11 || !loader.capabilities().available || !filter->downscale_effect ||
+      !filter->downscale_texrender) {
+    diag.fallback_reason = !filter->is_d3d11 ? "not_d3d11" : "sdk_unavailable";
+    diag.state = TrackingState::Unavailable;
+    return compute_baseline_transform(src_w, src_h, out_w, out_h, s);
+  }
+
+  Geometry geom{};
+  bool has_geom = false;
+  const bool run_detection =
+      (s.detection_interval <= 1) ||
+      ((filter->frame_counter % static_cast<uint64_t>(s.detection_interval)) == 0);
+  ++filter->frame_counter;
+
+  const auto [det_w, det_h] = compute_inference_dimensions(src_w, src_h, s.detection_resolution);
+  diag.det_w = det_w;
+  diag.det_h = det_h;
+
+  bool error_transition = false;
+  if (run_detection) {
+    std::string err;
+    if (!filter->tracker.ensure_initialized(loader, s.landmark_count, s.temporal_optimization, &err)) {
+      diag.fallback_reason = err;
+      diag.state = TrackingState::Error;
+      if (!filter->logged_runtime_error) {
+        obs_log(LOG_WARNING, "Maxine LandmarkTracker init failed: %s", err.c_str());
+        filter->logged_runtime_error = true;
+        error_transition = true;
+      }
+      filter->runtime_status.backend_message = err;
+      return compute_baseline_transform(src_w, src_h, out_w, out_h, s);
+    }
+
+    // Downscale into GS_BGRA_UNORM without sRGB framebuffer gamma encoding so Maxine
+    // receives SDR 8-bit sRGB bytes cleanly.
+    const bool prev_srgb = gs_framebuffer_srgb_enabled();
+    gs_enable_framebuffer_srgb(false);
+    gs_texrender_reset(filter->downscale_texrender);
+    bool downscaled = false;
+    if (gs_texrender_begin(filter->downscale_texrender, det_w, det_h)) {
+      struct vec4 clear_color{};
+      gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
+      gs_ortho(0.0f, static_cast<float>(det_w), 0.0f, static_cast<float>(det_h), -100.0f, 100.0f);
+      gs_blend_state_push();
+      gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
+
+      const char* downscale_tech =
+          (source_space == GS_CS_SRGB) ? "Draw" : "DrawLinearToSrgb";
+      gs_effect_set_texture(filter->param_downscale_image, src_tex);
+      while (gs_effect_loop(filter->downscale_effect, downscale_tech)) {
+        gs_draw_sprite(src_tex, 0, det_w, det_h);
+      }
+
+      gs_blend_state_pop();
+      gs_texrender_end(filter->downscale_texrender);
+      downscaled = true;
+    }
+    gs_enable_framebuffer_srgb(prev_srgb);
+
+    gs_texture_t* det_tex =
+        downscaled ? gs_texrender_get_texture(filter->downscale_texrender) : nullptr;
+    ID3D11Texture2D* d3d_tex =
+        det_tex ? static_cast<ID3D11Texture2D*>(gs_texture_get_obj(det_tex)) : nullptr;
+
+    if (!d3d_tex) {
+      diag.fallback_reason = "downscale_tex_null";
+      diag.state = TrackingState::Error;
+    } else if (filter->interop.transfer_texture_to_bgr(
+                   loader, d3d_tex, det_w, det_h, filter->tracker.stream(), &err)) {
+      diag.interop_ok = true;
+      const auto t_inf0 = std::chrono::steady_clock::now();
+      const FrameKey fk{filter->epoch, filter->render_tick, src_w, src_h};
+      FaceSample sample{};
+      if (filter->tracker.run(filter->interop.bgr_image(), src_w, src_h, fk, timestamp_ns,
+                              sample, &err)) {
+        diag.inference_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_inf0).count();
+        diag.tracker_ok = true;
+        diag.detected_faces = sample.detected_faces;
+        diag.landmark_count = sample.landmarks_px.size();
+        diag.quality = sample.quality;
+        filter->last_sample = sample;
+        filter->logged_runtime_error = false;
+        filter->runtime_status.backend_message = loader.capabilities().status_message;
+
+        geom = extract_face_geometry(sample, s.tracking_anchor, 0.15f);
+        has_geom = geom.valid;
+        filter->last_geometry = geom;
+        filter->has_last_geometry = has_geom;
+        if (!has_geom) {
+          diag.fallback_reason =
+              (sample.quality < 0.15f) ? "low_landmark_confidence" : "invalid_landmarks";
+        }
+      } else {
+        diag.fallback_reason = err;
+        diag.state = TrackingState::Error;
+        if (!filter->logged_runtime_error) {
+          obs_log(LOG_WARNING, "%s", err.c_str());
+          filter->logged_runtime_error = true;
+          error_transition = true;
+        }
+        filter->runtime_status.backend_message = err;
+      }
+    } else {
+      diag.fallback_reason = err;
+      diag.state = TrackingState::Error;
+      if (!filter->logged_runtime_error) {
+        obs_log(LOG_WARNING, "%s", err.c_str());
+        filter->logged_runtime_error = true;
+        error_transition = true;
+      }
+      filter->runtime_status.backend_message = err;
+    }
+  } else if (filter->has_last_geometry) {
+    geom = filter->last_geometry;
+    has_geom = geom.valid;
+    diag.interop_ok = true;
+    diag.tracker_ok = true;
+    diag.detected_faces = filter->last_sample.detected_faces;
+    diag.landmark_count = filter->last_sample.landmarks_px.size();
+    diag.quality = filter->last_sample.quality;
+  }
+
+  if (has_geom) {
+    diag.anchor_confidence = geom.anchor_confidence;
+    diag.src_anchor_px = geom.anchor_px;
+    diag.raw_anchor_px = {
+        geom.anchor_px.x * static_cast<float>(det_w) / static_cast<float>(src_w),
+        geom.anchor_px.y * static_cast<float>(det_h) / static_cast<float>(src_h)};
+  }
+
+  const float base_scale = compute_base_scale(src_w, src_h, out_w, out_h);
+  const auto scale_res = filter->scale_ctrl.update(geom, s, base_scale, out_h);
+  const auto roll_res = filter->roll_ctrl.update(geom, s);
+
+  const MotionOutput motion = filter->motion_ctrl.update(
+      filter->epoch, timestamp_ns, src_w, src_h, has_geom, geom.anchor_px, scale_res.correction,
+      roll_res.theta_rad, s);
+  diag.state = motion.state;
+
+  Transform xform{};
+  if (s.diagnostic_mode == DiagnosticMode::CapturedTexturePassthrough ||
+      s.diagnostic_mode == DiagnosticMode::LandmarkOverlay ||
+      s.diagnostic_mode == DiagnosticMode::AnchorOverlay) {
+    xform = compute_baseline_transform(src_w, src_h, out_w, out_h, FilterSettings{});
+  } else if (s.diagnostic_mode == DiagnosticMode::ForcedTranslation200Px) {
+    xform = compute_baseline_transform(src_w, src_h, out_w, out_h, FilterSettings{});
+    xform.translation.x = 200.0f;
+    xform.inv_offset.x = -200.0f;
+  } else {
+    xform = compute_transform(
+        src_w, src_h, out_w, out_h, s, motion.anchor_px, motion.has_valid_pose,
+        motion.scale_correction, scale_res.saturated, motion.theta_rad, roll_res.saturated);
+  }
+
+  diag.xform = xform;
+  diag.total_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+
+  log_diagnostics_if_needed(filter, s, diag, error_transition);
+  return xform;
+}
+
+void draw_debug_overlay(const FaceLockFilter* filter,
+                        const FilterSettings& s,
+                        const Transform& xform,
+                        uint32_t out_w,
+                        uint32_t out_h) {
+  const bool show_overlay = s.debug_overlay ||
+                            s.diagnostic_mode == DiagnosticMode::LandmarkOverlay ||
+                            s.diagnostic_mode == DiagnosticMode::AnchorOverlay;
+  if (!show_overlay) return;
+
+  gs_effect_t* solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+  if (!solid) return;
+  gs_eparam_t* color_param = gs_effect_get_param_by_name(solid, "color");
+  if (!color_param) return;
+
+  const bool draw_landmarks =
+      s.debug_overlay || s.diagnostic_mode == DiagnosticMode::LandmarkOverlay;
+  const bool draw_anchor =
+      s.debug_overlay || s.diagnostic_mode == DiagnosticMode::AnchorOverlay ||
+      s.diagnostic_mode == DiagnosticMode::LandmarkOverlay;
+
+  gs_blend_state_push();
+  gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
+
+  if (draw_landmarks && filter->last_sample.valid) {
+    const RectF& b = filter->last_sample.box_px;
+    const Vec2 p0 = apply_forward(xform, {b.x, b.y});
+    const Vec2 p1 = apply_forward(xform, {b.x + b.width, b.y + b.height});
+    const RectF out_box{std::min(p0.x, p1.x), std::min(p0.y, p1.y),
+                        std::abs(p1.x - p0.x), std::abs(p1.y - p0.y)};
+    draw_rect_outline(solid, color_param, out_box, 2.0f, 1.0f, 0.85f, 0.0f, 0.9f);
+
+    for (const Vec2& pt : filter->last_sample.landmarks_px) {
+      const Vec2 out_pt = apply_forward(xform, pt);
+      draw_solid_rect(solid, color_param, out_pt.x - 1.5f, out_pt.y - 1.5f, 3.0f, 3.0f,
+                      0.2f, 0.85f, 1.0f, 0.9f);
+    }
+  }
+
+  if (draw_anchor) {
+    // Target crosshair (cyan)
+    const Vec2 target_px{s.target_x * static_cast<float>(out_w),
+                         s.target_y * static_cast<float>(out_h)};
+    draw_crosshair(solid, color_param, target_px, 14.0f, 2.0f, 0.0f, 1.0f, 1.0f, 0.9f);
+
+    // Measured anchor crosshair (green if valid, red if lost)
+    if (filter->has_last_geometry && filter->last_geometry.valid) {
+      const Vec2 out_anchor = apply_forward(xform, filter->last_geometry.anchor_px);
+      draw_crosshair(solid, color_param, out_anchor, 10.0f, 2.0f, 0.1f, 1.0f, 0.2f, 0.95f);
+    } else {
+      draw_crosshair(solid, color_param, target_px, 18.0f, 2.0f, 1.0f, 0.2f, 0.2f, 0.9f);
+    }
+  }
+
+  gs_blend_state_pop();
+}
+
+void filter_video_render(void* data, gs_effect_t* /*effect*/) {
+  auto* filter = static_cast<FaceLockFilter*>(data);
+  if (!filter || !filter->context) return;
+
+  FilterSettings s;
+  uint64_t s_ver = 0;
+  {
+    std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    s = filter->settings;
+    s_ver = filter->settings_version;
+  }
+
+  if (!s.enabled || s.diagnostic_mode == DiagnosticMode::NativePassthrough ||
+      !filter->stabilize_effect || !filter->capture_texrender) {
+    obs_source_skip_video_filter(filter->context);
+    return;
+  }
+
+  obs_source_t* target = obs_filter_get_target(filter->context);
+  obs_source_t* parent = obs_filter_get_parent(filter->context);
+  if (!target || !parent) {
+    obs_source_skip_video_filter(filter->context);
+    return;
+  }
+
+  const uint32_t src_w = obs_source_get_base_width(target);
+  const uint32_t src_h = obs_source_get_base_height(target);
+  if (src_w == 0 || src_h == 0) {
+    obs_source_skip_video_filter(filter->context);
+    return;
+  }
+
+  if (src_w != filter->last_source_w || src_h != filter->last_source_h) {
+    filter->last_source_w = src_w;
+    filter->last_source_h = src_h;
+    ++filter->epoch;
+    filter->scale_ctrl.reset();
+    filter->roll_ctrl.reset();
+    filter->motion_ctrl.reset(filter->epoch);
+    filter->has_last_geometry = false;
+    filter->cached_render_tick = 0;
+  }
+
+  const auto [out_w, out_h] = resolve_output_dimensions(s, src_w, src_h);
+  if (out_w == 0 || out_h == 0) {
+    obs_source_skip_video_filter(filter->context);
+    return;
+  }
+
+  const enum gs_color_space source_space = obs_source_get_color_space(
+      target, sizeof(kPreferredSpaces) / sizeof(kPreferredSpaces[0]), kPreferredSpaces);
+  const enum gs_color_format capture_format = gs_get_format_from_space(source_space);
+  if (gs_texrender_get_format(filter->capture_texrender) != capture_format) {
+    gs_texrender_destroy(filter->capture_texrender);
+    filter->capture_texrender = gs_texrender_create(capture_format, GS_ZS_NONE);
+    filter->cached_render_tick = 0;
+    if (!filter->capture_texrender) {
+      obs_source_skip_video_filter(filter->context);
+      return;
+    }
+  }
+
+  // Capture upstream filter chain output into owned full-res texrender in source color space
+  gs_texrender_reset(filter->capture_texrender);
+  gs_blend_state_push();
+  gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
+
+  bool captured = false;
+  if (gs_texrender_begin_with_color_space(filter->capture_texrender, src_w, src_h, source_space)) {
+    const uint32_t parent_flags = obs_source_get_output_flags(target);
+    const bool custom_draw = (parent_flags & OBS_SOURCE_CUSTOM_DRAW) != 0;
+    const bool async = (parent_flags & OBS_SOURCE_ASYNC) != 0;
+
+    struct vec4 clear_color{};
+    gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
+    gs_ortho(0.0f, static_cast<float>(src_w), 0.0f, static_cast<float>(src_h), -100.0f, 100.0f);
+
+    if (target == parent && !custom_draw && !async) {
+      obs_source_default_render(target);
+    } else {
+      obs_source_video_render(target);
+    }
+
+    gs_texrender_end(filter->capture_texrender);
+    captured = true;
+  }
+  gs_blend_state_pop();
+
+  gs_texture_t* src_tex =
+      captured ? gs_texrender_get_texture(filter->capture_texrender) : nullptr;
+  if (!src_tex) {
+    obs_source_skip_video_filter(filter->context);
+    return;
+  }
+
+  Transform xform{};
+  const bool cache_hit =
+      (filter->cached_render_tick == filter->render_tick) &&
+      (filter->cached_settings_version == s_ver) &&
+      (filter->cached_src_w == src_w) && (filter->cached_src_h == src_h) &&
+      (filter->cached_out_w == out_w) && (filter->cached_out_h == out_h) &&
+      (filter->cached_source_space == source_space) &&
+      filter->cached_transform.valid;
+
+  if (cache_hit) {
+    xform = filter->cached_transform;
+  } else {
+    DiagnosticSnapshot diag{};
+    xform = run_same_frame_tracking(filter, src_tex, src_w, src_h, out_w, out_h,
+                                    source_space, capture_format, s, diag);
+    filter->last_diag = diag;
+    filter->cached_render_tick = filter->render_tick;
+    filter->cached_settings_version = s_ver;
+    filter->cached_src_w = src_w;
+    filter->cached_src_h = src_h;
+    filter->cached_out_w = out_w;
+    filter->cached_out_h = out_h;
+    filter->cached_source_space = source_space;
+    filter->cached_transform = xform;
+  }
+
+  if (s.diagnostic_mode == DiagnosticMode::DownscaledInputPreview) {
+    gs_texture_t* det_tex = filter->downscale_texrender
+                                ? gs_texrender_get_texture(filter->downscale_texrender)
+                                : nullptr;
+    if (det_tex) {
+      gs_effect_t* def_effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+      const bool prev_srgb = gs_framebuffer_srgb_enabled();
+      gs_enable_framebuffer_srgb(true);
+      gs_effect_set_texture_srgb(gs_effect_get_param_by_name(def_effect, "image"), det_tex);
+      gs_blend_state_push();
+      gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+      while (gs_effect_loop(def_effect, "Draw")) {
+        gs_draw_sprite(det_tex, 0, out_w, out_h);
+      }
+      gs_blend_state_pop();
+      gs_enable_framebuffer_srgb(prev_srgb);
+      return;
+    }
+  }
+
+  if (!xform.valid) {
+    obs_source_skip_video_filter(filter->context);
+    return;
+  }
+
+  const enum gs_color_space current_space = gs_get_color_space();
+  const float multiplier = compute_color_space_multiplier(current_space, source_space);
+
+  struct vec2 v_src_size{static_cast<float>(src_w), static_cast<float>(src_h)};
+  struct vec2 v_out_size{static_cast<float>(out_w), static_cast<float>(out_h)};
+  struct vec2 v_inv_row0{xform.inv_linear.m00, xform.inv_linear.m01};
+  struct vec2 v_inv_row1{xform.inv_linear.m10, xform.inv_linear.m11};
+  struct vec2 v_inv_offset{xform.inv_offset.x, xform.inv_offset.y};
+  const float border_alpha = (s.edge_handling == EdgeHandling::Black) ? 1.0f : 0.0f;
+
+  // CRITICAL: Bind src_tex with gs_effect_set_texture_srgb and enable framebuffer sRGB
+  // (matching OBS gpu-delay.c) so hardware performs exact sRGB->linear decode on read
+  // and linear->sRGB encode on write, preventing double-gamma brightening.
+  const bool prev_srgb = gs_framebuffer_srgb_enabled();
+  gs_enable_framebuffer_srgb(true);
+
+  gs_effect_set_texture_srgb(filter->param_image, src_tex);
+  gs_effect_set_vec2(filter->param_source_size, &v_src_size);
+  gs_effect_set_vec2(filter->param_output_size, &v_out_size);
+  gs_effect_set_vec2(filter->param_inv_row0, &v_inv_row0);
+  gs_effect_set_vec2(filter->param_inv_row1, &v_inv_row1);
+  gs_effect_set_vec2(filter->param_inv_offset, &v_inv_offset);
+  gs_effect_set_float(filter->param_border_alpha, border_alpha);
+  gs_effect_set_float(filter->param_multiplier, multiplier);
+
+  gs_blend_state_push();
+  gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+  while (gs_effect_loop(filter->stabilize_effect, "Draw")) {
+    gs_draw_sprite(src_tex, 0, out_w, out_h);
+  }
+  gs_blend_state_pop();
+
+  gs_enable_framebuffer_srgb(prev_srgb);
+
+  draw_debug_overlay(filter, s, xform, out_w, out_h);
+}
+
+} // namespace
+
+obs_source_info create_face_lock_filter_info() {
+  obs_source_info info{};
+  info.id = "obs_face_lock_filter";
+  info.type = OBS_SOURCE_TYPE_FILTER;
+  info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB;
+  info.get_name = filter_get_name;
+  info.create = filter_create;
+  info.destroy = filter_destroy;
+  info.get_defaults = filter_get_defaults;
+  info.get_properties = filter_get_properties;
+  info.update = filter_update;
+  info.video_tick = filter_video_tick;
+  info.video_render = filter_video_render;
+  info.get_width = filter_get_width;
+  info.get_height = filter_get_height;
+  info.video_get_color_space = filter_get_color_space;
+  return info;
+}
+
+} // namespace face_lock

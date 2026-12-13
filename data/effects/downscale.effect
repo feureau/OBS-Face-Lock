@@ -1,0 +1,59 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+sampler_state linear_clamp_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float linear_to_srgb_ch(float c)
+{
+	c = saturate(c);
+	return (c <= 0.0031308) ? (12.92 * c) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
+float4 PSDownscale(VertData v_in) : TARGET
+{
+	return image.Sample(linear_clamp_sampler, v_in.uv);
+}
+
+float4 PSDownscaleLinearToSrgb(VertData v_in) : TARGET
+{
+	float4 rgba = image.Sample(linear_clamp_sampler, v_in.uv);
+	return float4(linear_to_srgb_ch(rgba.r),
+	              linear_to_srgb_ch(rgba.g),
+	              linear_to_srgb_ch(rgba.b),
+	              rgba.a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDownscale(v_in);
+	}
+}
+
+technique DrawLinearToSrgb
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDownscaleLinearToSrgb(v_in);
+	}
+}

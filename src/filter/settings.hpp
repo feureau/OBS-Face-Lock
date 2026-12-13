@@ -1,0 +1,112 @@
+#pragma once
+
+#include "tracking/types.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace face_lock {
+
+struct FilterSettings {
+  int schema_version = 1;
+  bool enabled = true;
+  TrackingMode tracking_mode = TrackingMode::HardLock;
+  std::string processing_mode = "same_frame";
+  TrackingAnchor tracking_anchor = TrackingAnchor::WeightedLandmarks;
+
+  bool lock_position = true;
+  bool lock_scale = false;
+  bool lock_rotation = false;
+
+  float target_x = 0.5f;
+  float target_y = 0.5f;
+  float zoom = 1.0f;
+  EdgeHandling edge_handling = EdgeHandling::Transparent;
+
+  float smoothing = 0.0f;
+  float deadzone = 0.0f;
+  float adaptive_min_cutoff_hz = 2.0f;
+  float adaptive_beta = 5.0f;
+  int smooth_response_ms = 200;
+
+  ScaleReference scale_reference = ScaleReference::CaptureCurrent;
+  float target_face_height = 0.30f;
+  float scale_min_correction = 0.5f;
+  float scale_max_correction = 3.0f;
+  float scale_smoothing = 0.0f;
+
+  RotationReference rotation_reference = RotationReference::Upright;
+  float rotation_strength = 1.0f;
+  float rotation_max_degrees = 45.0f;
+  float rotation_smoothing = 0.0f;
+
+  bool multi_person = false;
+  int max_tracked_people = 4;
+  TargetSelection target_selection = TargetSelection::ActiveSpeaker;
+  int speaker_confirmation_ms = 300;
+  int minimum_target_hold_ms = 1000;
+  int silence_hold_ms = 2000;
+  bool retain_last_speaker = true;
+  bool switch_on_overlapping_speech = false;
+  SwitchTransition switch_transition = SwitchTransition::Instant;
+  int transition_duration_ms = 300;
+  std::vector<std::string> audio_sources;
+  int asd_fps = 30;
+  int asd_sample_rate = 16000;
+  std::string asd_fallback = "retain_target";
+
+  int detection_resolution = 640;
+  int detection_interval = 1;
+  int landmark_count = 68;
+  bool temporal_optimization = false;
+
+  int lost_face_hold_ms = 500;
+  LostFaceAction lost_face_action = LostFaceAction::ReturnToBaseline;
+  int lost_face_return_ms = 300;
+
+  OutputResolutionPreset output_resolution = OutputResolutionPreset::Source;
+  int output_width = 1920;
+  int output_height = 1080;
+
+  bool debug_overlay = false;
+  bool performance_logging = false;
+  DiagnosticMode diagnostic_mode = DiagnosticMode::FullStabilization;
+  std::string maxine_root;
+};
+
+void sanitize_settings(FilterSettings& s);
+
+std::pair<uint32_t, uint32_t> resolve_output_dimensions(const FilterSettings& s,
+                                                        uint32_t source_width,
+                                                        uint32_t source_height);
+
+// String <-> Enum helpers for serialization & migration
+const char* to_string(EdgeHandling v);
+const char* to_string(TrackingMode v);
+const char* to_string(TrackingAnchor v);
+const char* to_string(ScaleReference v);
+const char* to_string(RotationReference v);
+const char* to_string(TargetSelection v);
+const char* to_string(LostFaceAction v);
+const char* to_string(SwitchTransition v);
+const char* to_string(OutputResolutionPreset v);
+const char* to_string(DiagnosticMode v);
+
+EdgeHandling parse_edge_handling(std::string_view str);
+TrackingMode parse_tracking_mode(std::string_view str);
+TrackingAnchor parse_tracking_anchor(std::string_view str);
+ScaleReference parse_scale_reference(std::string_view str);
+RotationReference parse_rotation_reference(std::string_view str);
+TargetSelection parse_target_selection(std::string_view str);
+LostFaceAction parse_lost_face_action(std::string_view str);
+SwitchTransition parse_switch_transition(std::string_view str);
+OutputResolutionPreset parse_output_resolution(std::string_view str);
+DiagnosticMode parse_diagnostic_mode(std::string_view str);
+
+// Maps legacy setting key names (e.g. "lock_face_size" -> "lock_scale")
+std::string_view normalize_legacy_setting_key(std::string_view key);
+
+} // namespace face_lock

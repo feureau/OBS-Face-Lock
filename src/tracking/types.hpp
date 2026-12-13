@@ -1,0 +1,157 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace face_lock {
+
+struct Vec2 {
+  float x = 0.0f;
+  float y = 0.0f;
+};
+
+struct RectF {
+  float x = 0.0f;
+  float y = 0.0f;
+  float width = 0.0f;
+  float height = 0.0f;
+};
+
+// Row-major 2x2 matrix:
+// [ m00  m01 ]
+// [ m10  m11 ]
+struct Mat2 {
+  float m00 = 1.0f;
+  float m01 = 0.0f;
+  float m10 = 0.0f;
+  float m11 = 1.0f;
+};
+
+struct Quaternion {
+  float x = 0.0f;
+  float y = 0.0f;
+  float z = 0.0f;
+  float w = 1.0f;
+};
+
+struct FrameKey {
+  uint64_t epoch = 0;
+  uint64_t render_tick = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+};
+
+struct FaceSample {
+  uint64_t id = 0;
+  FrameKey frame{};
+  int64_t timestamp_ns = 0;
+  RectF box_px{};
+  std::vector<Vec2> landmarks_px;
+  std::vector<float> confidence;
+  std::optional<Quaternion> pose;
+  float quality = 0.0f;
+  uint32_t detected_faces = 0;
+  uint32_t inference_width = 0;
+  uint32_t inference_height = 0;
+  int nvar_status = 0;
+  bool valid = false;
+};
+
+struct Geometry {
+  Vec2 anchor_px{};
+  float size_px = 0.0f;
+  float roll_rad = 0.0f;
+  bool valid = false;
+  float anchor_confidence = 0.0f;
+};
+
+struct Transform {
+  Mat2 linear{};
+  Vec2 translation{};
+  Mat2 inv_linear{};
+  Vec2 inv_offset{};
+  bool valid = false;
+  bool clamp_infeasible = false;
+  bool scale_saturated = false;
+  bool roll_saturated = false;
+};
+
+enum class EdgeHandling : int {
+  Transparent = 0,
+  Black = 1,
+  Clamp = 2,
+};
+
+enum class TrackingMode : int {
+  HardLock = 0,
+  AdaptiveLock = 1,
+  SmoothFollow = 2,
+};
+
+enum class TrackingAnchor : int {
+  WeightedLandmarks = 0,
+  NoseBridge = 1,
+  EyeMidpoint = 2,
+  BoundingBoxCenter = 3,
+};
+
+enum class ScaleReference : int {
+  CaptureCurrent = 0,
+  CustomFaceSize = 1,
+};
+
+enum class RotationReference : int {
+  Upright = 0,
+  CaptureCurrent = 1,
+};
+
+enum class TargetSelection : int {
+  ActiveSpeaker = 0,
+  Manual = 1,
+  LargestFace = 2,
+  ClosestToCenter = 3,
+  Leftmost = 4,
+  Rightmost = 5,
+};
+
+enum class LostFaceAction : int {
+  ReturnToBaseline = 0,
+  HoldForever = 1,
+};
+
+enum class SwitchTransition : int {
+  Instant = 0,
+  Smooth = 1,
+};
+
+enum class OutputResolutionPreset : int {
+  Source = 0,
+  P1080 = 1,
+  P1440 = 2,
+  P2160 = 3,
+  Vertical1080 = 4,
+  Custom = 5,
+};
+
+enum class TrackingState : int {
+  Uninitialized = 0,
+  Acquiring = 1,
+  Tracking = 2,
+  Holding = 3,
+  Returning = 4,
+  Unavailable = 5,
+  Error = 6,
+};
+
+enum class DiagnosticMode : int {
+  FullStabilization = 0,
+  NativePassthrough = 1,
+  CapturedTexturePassthrough = 2,
+  DownscaledInputPreview = 3,
+  ForcedTranslation200Px = 4,
+  LandmarkOverlay = 5,
+  AnchorOverlay = 6,
+};
+
+} // namespace face_lock
