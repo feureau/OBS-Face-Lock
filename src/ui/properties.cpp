@@ -20,15 +20,73 @@ void set_visible(obs_properties_t* props, const char* name, bool visible) {
   }
 }
 
-bool on_property_modified(obs_properties_t* props, obs_property_t* /*property*/, obs_data_t* settings) {
+bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs_data_t* settings) {
+  const char* prop_name = property ? obs_property_name(property) : nullptr;
+  if (prop_name && std::string_view(prop_name) == "stabilization_preset") {
+    const StabilizationPreset preset =
+        parse_stabilization_preset(obs_data_get_string(settings, "stabilization_preset"));
+    if (preset == StabilizationPreset::HardLock) {
+      obs_data_set_string(settings, "tracking_mode", "hard_lock");
+      obs_data_set_string(settings, "smoothing_algorithm", "none");
+      obs_data_set_bool(settings, "adaptive_smoothing", false);
+      obs_data_set_double(settings, "position_smoothing", 0.0);
+      obs_data_set_double(settings, "scale_smoothing", 0.0);
+      obs_data_set_double(settings, "rotation_smoothing", 0.0);
+      obs_data_set_double(settings, "motion_responsiveness", 100.0);
+    } else if (preset == StabilizationPreset::BalancedLock) {
+      obs_data_set_string(settings, "tracking_mode", "hard_lock");
+      obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
+      obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_double(settings, "position_smoothing", 20.0);
+      obs_data_set_double(settings, "scale_smoothing", 65.0);
+      obs_data_set_double(settings, "rotation_smoothing", 60.0);
+      obs_data_set_double(settings, "motion_responsiveness", 85.0);
+    } else if (preset == StabilizationPreset::StableLock) {
+      obs_data_set_string(settings, "tracking_mode", "hard_lock");
+      obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
+      obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_double(settings, "position_smoothing", 40.0);
+      obs_data_set_double(settings, "scale_smoothing", 85.0);
+      obs_data_set_double(settings, "rotation_smoothing", 85.0);
+      obs_data_set_double(settings, "motion_responsiveness", 75.0);
+    } else if (preset == StabilizationPreset::SmoothFollow) {
+      obs_data_set_string(settings, "tracking_mode", "hard_lock");
+      obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
+      obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_double(settings, "position_smoothing", 85.0);
+      obs_data_set_double(settings, "scale_smoothing", 90.0);
+      obs_data_set_double(settings, "rotation_smoothing", 90.0);
+      obs_data_set_double(settings, "motion_responsiveness", 35.0);
+    }
+  } else if (prop_name &&
+             (std::string_view(prop_name) == "smoothing_algorithm" ||
+              std::string_view(prop_name) == "adaptive_smoothing" ||
+              std::string_view(prop_name) == "position_smoothing" ||
+              std::string_view(prop_name) == "scale_smoothing" ||
+              std::string_view(prop_name) == "rotation_smoothing" ||
+              std::string_view(prop_name) == "motion_responsiveness")) {
+    obs_data_set_string(settings, "stabilization_preset", "custom");
+  }
+
   const FilterSettings s = read_filter_settings(settings);
+
+  const bool has_algo = (s.smoothing_algorithm != SmoothingAlgorithm::None &&
+                         s.smoothing_algorithm != SmoothingAlgorithm::FixedDiagnostic01Hz);
+  set_visible(props, "adaptive_smoothing", s.smoothing_algorithm == SmoothingAlgorithm::OneEuro);
+  set_visible(props, "position_smoothing", has_algo);
+  set_visible(props, "scale_smoothing", has_algo);
+  set_visible(props, "rotation_smoothing", has_algo);
+  set_visible(props, "motion_responsiveness",
+              s.smoothing_algorithm == SmoothingAlgorithm::OneEuro && s.adaptive_smoothing);
+  set_visible(props, "derivative_cutoff_hz",
+              s.smoothing_algorithm == SmoothingAlgorithm::OneEuro && s.adaptive_smoothing);
 
   const bool adaptive = (s.tracking_mode == TrackingMode::AdaptiveLock);
   const bool smooth = (s.tracking_mode == TrackingMode::SmoothFollow);
   set_visible(props, "adaptive_min_cutoff_hz", adaptive);
   set_visible(props, "adaptive_beta", adaptive);
   set_visible(props, "smooth_response_ms", smooth);
-  set_visible(props, "deadzone", adaptive || smooth);
+  set_visible(props, "deadzone", adaptive || smooth || has_algo);
 
   set_visible(props, "scale_reference", s.lock_scale);
   set_visible(props, "target_face_height", s.lock_scale && s.scale_reference == ScaleReference::CustomFaceSize);
@@ -78,6 +136,15 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_int(settings, "smooth_response_ms", def.smooth_response_ms);
   obs_data_set_default_double(settings, "deadzone", def.deadzone);
 
+  obs_data_set_default_string(settings, "stabilization_preset", to_string(def.stabilization_preset));
+  obs_data_set_default_string(settings, "smoothing_algorithm", to_string(def.smoothing_algorithm));
+  obs_data_set_default_bool(settings, "adaptive_smoothing", def.adaptive_smoothing);
+  obs_data_set_default_double(settings, "position_smoothing", def.position_smoothing * 100.0);
+  obs_data_set_default_double(settings, "scale_smoothing", def.scale_smoothing * 100.0);
+  obs_data_set_default_double(settings, "rotation_smoothing", def.rotation_smoothing * 100.0);
+  obs_data_set_default_double(settings, "motion_responsiveness", def.motion_responsiveness * 100.0);
+  obs_data_set_default_double(settings, "derivative_cutoff_hz", def.derivative_cutoff_hz);
+
   obs_data_set_default_string(settings, "scale_reference", to_string(def.scale_reference));
   obs_data_set_default_double(settings, "target_face_height", def.target_face_height * 100.0);
   obs_data_set_default_double(settings, "scale_min_correction", def.scale_min_correction);
@@ -110,6 +177,7 @@ void populate_filter_defaults(obs_data_t* settings) {
 
   obs_data_set_default_bool(settings, "debug_overlay", def.debug_overlay);
   obs_data_set_default_bool(settings, "performance_logging", def.performance_logging);
+  obs_data_set_default_bool(settings, "diagnostic_csv_export", def.diagnostic_csv_export);
   obs_data_set_default_string(settings, "diagnostic_mode", to_string(def.diagnostic_mode));
   obs_data_set_default_string(settings, "maxine_root", "");
 }
@@ -131,6 +199,15 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.adaptive_beta = static_cast<float>(obs_data_get_double(settings, "adaptive_beta"));
   s.smooth_response_ms = static_cast<int>(obs_data_get_int(settings, "smooth_response_ms"));
   s.deadzone = static_cast<float>(obs_data_get_double(settings, "deadzone"));
+
+  s.stabilization_preset = parse_stabilization_preset(obs_data_get_string(settings, "stabilization_preset"));
+  s.smoothing_algorithm = parse_smoothing_algorithm(obs_data_get_string(settings, "smoothing_algorithm"));
+  s.adaptive_smoothing = obs_data_get_bool(settings, "adaptive_smoothing");
+  s.position_smoothing = static_cast<float>(obs_data_get_double(settings, "position_smoothing") * 0.01);
+  s.scale_smoothing = static_cast<float>(obs_data_get_double(settings, "scale_smoothing") * 0.01);
+  s.rotation_smoothing = static_cast<float>(obs_data_get_double(settings, "rotation_smoothing") * 0.01);
+  s.motion_responsiveness = static_cast<float>(obs_data_get_double(settings, "motion_responsiveness") * 0.01);
+  s.derivative_cutoff_hz = static_cast<float>(obs_data_get_double(settings, "derivative_cutoff_hz"));
 
   s.scale_reference = parse_scale_reference(obs_data_get_string(settings, "scale_reference"));
   s.target_face_height = static_cast<float>(obs_data_get_double(settings, "target_face_height") * 0.01);
@@ -164,6 +241,7 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
 
   s.debug_overlay = obs_data_get_bool(settings, "debug_overlay");
   s.performance_logging = obs_data_get_bool(settings, "performance_logging");
+  s.diagnostic_csv_export = obs_data_get_bool(settings, "diagnostic_csv_export");
   s.diagnostic_mode = parse_diagnostic_mode(obs_data_get_string(settings, "diagnostic_mode"));
   if (const char* mr = obs_data_get_string(settings, "maxine_root")) {
     s.maxine_root = mr;
@@ -204,6 +282,49 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
   obs_property_t* p_rot = obs_properties_add_bool(
       stab_grp, "lock_rotation", text("FaceLock.LockRotation", "Lock Rotation (Head Roll)"));
   obs_property_set_modified_callback(p_rot, on_property_modified);
+
+  obs_property_t* p_preset = obs_properties_add_list(
+      stab_grp, "stabilization_preset", text("FaceLock.StabilizationPreset", "Stabilization Preset"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_preset, "FaceLock.Preset.HardLock", "Hard Lock (0% Smoothing)", "hard_lock");
+  add_string_list_item(p_preset, "FaceLock.Preset.BalancedLock", "Balanced Lock", "balanced_lock");
+  add_string_list_item(p_preset, "FaceLock.Preset.StableLock", "Stable Lock", "stable_lock");
+  add_string_list_item(p_preset, "FaceLock.Preset.SmoothFollow", "Smooth Follow", "smooth_follow");
+  add_string_list_item(p_preset, "FaceLock.Preset.Custom", "Custom", "custom");
+  obs_property_set_modified_callback(p_preset, on_property_modified);
+
+  obs_property_t* p_algo = obs_properties_add_list(
+      stab_grp, "smoothing_algorithm", text("FaceLock.SmoothingAlgorithm", "Smoothing Algorithm"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_algo, "FaceLock.SmoothingAlgorithm.None", "None (Raw)", "none");
+  add_string_list_item(p_algo, "FaceLock.SmoothingAlgorithm.LowPass", "Low-Pass Filter", "low_pass");
+  add_string_list_item(p_algo, "FaceLock.SmoothingAlgorithm.OneEuro", "One Euro Filter (Adaptive)", "one_euro");
+  add_string_list_item(p_algo, "FaceLock.SmoothingAlgorithm.Fixed01Hz", "Diagnostic Fixed 0.1 Hz", "fixed_01hz");
+  obs_property_set_modified_callback(p_algo, on_property_modified);
+
+  obs_property_t* p_adapt = obs_properties_add_bool(
+      stab_grp, "adaptive_smoothing", text("FaceLock.AdaptiveSmoothing", "Adaptive Smoothing"));
+  obs_property_set_modified_callback(p_adapt, on_property_modified);
+
+  obs_property_t* p_pos_sm = obs_properties_add_float_slider(
+      stab_grp, "position_smoothing", text("FaceLock.PositionSmoothing", "Position Smoothing (%)"),
+      0.0, 100.0, 1.0);
+  obs_property_set_modified_callback(p_pos_sm, on_property_modified);
+  obs_property_t* p_scl_sm = obs_properties_add_float_slider(
+      stab_grp, "scale_smoothing", text("FaceLock.ScaleSmoothing", "Scale Smoothing (%)"),
+      0.0, 100.0, 1.0);
+  obs_property_set_modified_callback(p_scl_sm, on_property_modified);
+  obs_property_t* p_rot_sm = obs_properties_add_float_slider(
+      stab_grp, "rotation_smoothing", text("FaceLock.RotationSmoothing", "Rotation Smoothing (%)"),
+      0.0, 100.0, 1.0);
+  obs_property_set_modified_callback(p_rot_sm, on_property_modified);
+  obs_property_t* p_resp = obs_properties_add_float_slider(
+      stab_grp, "motion_responsiveness", text("FaceLock.MotionResponsiveness", "Motion Responsiveness (%)"),
+      0.0, 100.0, 1.0);
+  obs_property_set_modified_callback(p_resp, on_property_modified);
+  obs_properties_add_float_slider(stab_grp, "derivative_cutoff_hz",
+                                  text("FaceLock.DerivativeCutoff", "Derivative Cutoff (Hz)"),
+                                  0.2, 10.0, 0.1);
 
   obs_property_t* p_mode = obs_properties_add_list(
       stab_grp, "tracking_mode", text("FaceLock.TrackingMode", "Tracking Mode"),
@@ -394,6 +515,8 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
                           text("FaceLock.DebugOverlay", "Show Debug Overlay"));
   obs_properties_add_bool(diag_grp, "performance_logging",
                           text("FaceLock.PerformanceLogging", "Enable Detailed Diagnostics Logging"));
+  obs_properties_add_bool(diag_grp, "diagnostic_csv_export",
+                          text("FaceLock.DiagnosticCsvExport", "Export Telemetry CSV (%TEMP%/obs-face-lock-diag.csv)"));
   obs_properties_add_group(props, "group_diagnostics",
                            text("FaceLock.Group.Diagnostics", "Diagnostics"),
                            OBS_GROUP_NORMAL, diag_grp);

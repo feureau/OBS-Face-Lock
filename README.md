@@ -8,7 +8,8 @@ GPU-accelerated OBS Studio face stabilization plugin powered by NVIDIA Maxine AI
 - **Gate G1 (Pure Core, Shaders, OBS Filter Skeleton):** Complete.
 - **Gate G2 (D3D11/CUDA Interop & Live Landmark Stabilization):** Complete.
   - Baseline backend: **Legacy NVIDIA AR SDK v0.8.7** (headers auto-discovered from `third_party/maxine/nvar/include`; runtime DLLs/models auto-discovered from `NV_AR_SDK_PATH` or `C:\Program Files\NVIDIA Corporation\NVIDIA AR SDK`). No `MAXINE_ROOT` required.
-  - Zero-readback GPU pipeline: OBS `gs_texrender_t` → `downscale.effect` (`GS_BGRA`) → `NvCVImage_InitFromD3D11Texture` / `MapResource` / `Transfer` → `NvAR_Feature_LandmarkDetection` (68-pt / 126-pt) → same-frame `stabilize.effect`.
+  - Zero-readback GPU pipeline: OBS `gs_texrender_t` (`source_space`) → `downscale.effect` (`GS_BGRA_UNORM`) → `NvCVImage_InitFromD3D11Texture` / `MapResource` / `Transfer` → `NvAR_Feature_LandmarkDetection` (68-pt / 126-pt + `Pose` quaternion) → pose-aware 3D rigid IRLS geometry & 3-channel One Euro / Low-Pass smoothing → same-frame `stabilize.effect` (`gs_effect_set_texture_srgb`).
+  - See [docs/stabilization-architecture.md](docs/stabilization-architecture.md) for geometry math, smoothing mappings, and presets.
   - Optional advanced backend: Modern Maxine NGC SDK retained as a separate optional backend for Gate G4 Active Speaker Detection.
 
 ## Prerequisites (Windows x64)

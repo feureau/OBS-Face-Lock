@@ -32,6 +32,9 @@ void sanitize_settings(FilterSettings& s) {
   s.adaptive_min_cutoff_hz = sanitize_float(s.adaptive_min_cutoff_hz, 2.0f, 0.1f, 30.0f);
   s.adaptive_beta = sanitize_float(s.adaptive_beta, 5.0f, 0.0f, 50.0f);
   s.smooth_response_ms = sanitize_int(s.smooth_response_ms, 20, 5000);
+  s.position_smoothing = sanitize_float(s.position_smoothing, 0.0f, 0.0f, 1.0f);
+  s.motion_responsiveness = sanitize_float(s.motion_responsiveness, 1.0f, 0.0f, 1.0f);
+  s.derivative_cutoff_hz = sanitize_float(s.derivative_cutoff_hz, 1.0f, 0.1f, 30.0f);
 
   s.target_face_height = sanitize_float(s.target_face_height, 0.30f, 0.05f, 0.90f);
   s.scale_min_correction = sanitize_float(s.scale_min_correction, 0.5f, 0.1f, 1.0f);
@@ -192,6 +195,63 @@ const char* to_string(DiagnosticMode v) {
   return "full_stabilization";
 }
 
+const char* to_string(SmoothingAlgorithm v) {
+  switch (v) {
+    case SmoothingAlgorithm::None: return "none";
+    case SmoothingAlgorithm::LowPass: return "low_pass";
+    case SmoothingAlgorithm::OneEuro: return "one_euro";
+    case SmoothingAlgorithm::FixedDiagnostic01Hz: return "fixed_01hz";
+  }
+  return "none";
+}
+
+const char* to_string(StabilizationPreset v) {
+  switch (v) {
+    case StabilizationPreset::HardLock: return "hard_lock";
+    case StabilizationPreset::BalancedLock: return "balanced_lock";
+    case StabilizationPreset::StableLock: return "stable_lock";
+    case StabilizationPreset::SmoothFollow: return "smooth_follow";
+    case StabilizationPreset::Custom: return "custom";
+  }
+  return "hard_lock";
+}
+
+float position_smoothing_to_min_cutoff_hz(float pct) {
+  const float p = std::clamp(pct, 0.0f, 1.0f);
+  if (p <= 0.0f) return 0.0f;
+  // 6.0 Hz near 0% -> 2.65 Hz at 20% -> 1.17 Hz at 40% -> 0.10 Hz at 100%
+  return 6.0f * std::pow(0.10f / 6.0f, p);
+}
+
+float scale_smoothing_to_min_cutoff_hz(float pct) {
+  const float p = std::clamp(pct, 0.0f, 1.0f);
+  if (p <= 0.0f) return 0.0f;
+  // 5.0 Hz near 0% -> 0.34 Hz at 65% -> 0.15 Hz at 85% -> 0.08 Hz at 100%
+  return 5.0f * std::pow(0.08f / 5.0f, p);
+}
+
+float rotation_smoothing_to_min_cutoff_hz(float pct) {
+  const float p = std::clamp(pct, 0.0f, 1.0f);
+  if (p <= 0.0f) return 0.0f;
+  // 5.0 Hz near 0% -> 0.42 Hz at 60% -> 0.15 Hz at 85% -> 0.08 Hz at 100%
+  return 5.0f * std::pow(0.08f / 5.0f, p);
+}
+
+float responsiveness_to_position_beta(float responsiveness) {
+  const float r = std::clamp(responsiveness, 0.0f, 1.0f);
+  return 1.5f * r * r;
+}
+
+float responsiveness_to_scale_beta(float responsiveness) {
+  const float r = std::clamp(responsiveness, 0.0f, 1.0f);
+  return 0.5f * r * r;
+}
+
+float responsiveness_to_rotation_beta(float responsiveness) {
+  const float r = std::clamp(responsiveness, 0.0f, 1.0f);
+  return 0.5f * r * r;
+}
+
 EdgeHandling parse_edge_handling(std::string_view str) {
   if (str == "black") return EdgeHandling::Black;
   if (str == "clamp") return EdgeHandling::Clamp;
@@ -257,6 +317,21 @@ DiagnosticMode parse_diagnostic_mode(std::string_view str) {
   if (str == "landmark_overlay") return DiagnosticMode::LandmarkOverlay;
   if (str == "anchor_overlay") return DiagnosticMode::AnchorOverlay;
   return DiagnosticMode::FullStabilization;
+}
+
+SmoothingAlgorithm parse_smoothing_algorithm(std::string_view str) {
+  if (str == "low_pass") return SmoothingAlgorithm::LowPass;
+  if (str == "one_euro") return SmoothingAlgorithm::OneEuro;
+  if (str == "fixed_01hz") return SmoothingAlgorithm::FixedDiagnostic01Hz;
+  return SmoothingAlgorithm::None;
+}
+
+StabilizationPreset parse_stabilization_preset(std::string_view str) {
+  if (str == "balanced_lock") return StabilizationPreset::BalancedLock;
+  if (str == "stable_lock") return StabilizationPreset::StableLock;
+  if (str == "smooth_follow") return StabilizationPreset::SmoothFollow;
+  if (str == "custom") return StabilizationPreset::Custom;
+  return StabilizationPreset::HardLock;
 }
 
 std::string_view normalize_legacy_setting_key(std::string_view key) {

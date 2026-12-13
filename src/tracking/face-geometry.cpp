@@ -21,6 +21,8 @@ float wrap_angle_pi(float rad) {
 
 void ScaleLockController::reset() {
   reference_size_px_.reset();
+  last_valid_correction_ = 1.0f;
+  has_valid_correction_ = false;
   was_enabled_ = false;
 }
 
@@ -30,6 +32,8 @@ void ScaleLockController::recalibrate() {
 
 void ScaleLockController::on_target_switched() {
   reference_size_px_.reset();
+  has_valid_correction_ = false;
+  last_valid_correction_ = 1.0f;
 }
 
 ScaleLockController::Result ScaleLockController::update(const Geometry& geom,
@@ -38,17 +42,27 @@ ScaleLockController::Result ScaleLockController::update(const Geometry& geom,
                                                         uint32_t output_height) {
   if (!settings.lock_scale) {
     was_enabled_ = false;
-    return {1.0f, false};
+    has_valid_correction_ = false;
+    last_valid_correction_ = 1.0f;
+    return {1.0f, true, false, false};
   }
 
   if (!was_enabled_) {
     reference_size_px_.reset();
+    has_valid_correction_ = false;
+    last_valid_correction_ = 1.0f;
     was_enabled_ = true;
   }
 
-  if (!geom.valid || !std::isfinite(geom.size_px) || geom.size_px <= 1e-3f ||
-      !std::isfinite(base_scale) || base_scale <= 1e-6f || output_height == 0) {
-    return {1.0f, false};
+  const bool geom_scale_ok = geom.valid && geom.scale_valid &&
+                             std::isfinite(geom.size_px) && geom.size_px > 1e-3f &&
+                             std::isfinite(base_scale) && base_scale > 1e-6f &&
+                             output_height > 0;
+  if (!geom_scale_ok) {
+    if (has_valid_correction_) {
+      return {last_valid_correction_, false, true, false};
+    }
+    return {1.0f, false, false, false};
   }
 
   float raw_c = 1.0f;
@@ -64,17 +78,24 @@ ScaleLockController::Result ScaleLockController::update(const Geometry& geom,
   }
 
   if (!std::isfinite(raw_c) || raw_c <= 0.0f) {
-    return {1.0f, false};
+    if (has_valid_correction_) {
+      return {last_valid_correction_, false, true, false};
+    }
+    return {1.0f, false, false, false};
   }
 
   const float clamped =
       std::clamp(raw_c, settings.scale_min_correction, settings.scale_max_correction);
   const bool saturated = (clamped != raw_c);
-  return {clamped, saturated};
+  last_valid_correction_ = clamped;
+  has_valid_correction_ = true;
+  return {clamped, true, false, saturated};
 }
 
 void RollLockController::reset() {
   reference_roll_rad_.reset();
+  last_valid_theta_rad_ = 0.0f;
+  has_valid_theta_ = false;
   was_enabled_ = false;
 }
 
@@ -84,22 +105,31 @@ void RollLockController::recalibrate() {
 
 void RollLockController::on_target_switched() {
   reference_roll_rad_.reset();
+  has_valid_theta_ = false;
+  last_valid_theta_rad_ = 0.0f;
 }
 
 RollLockController::Result RollLockController::update(const Geometry& geom,
                                                       const FilterSettings& settings) {
   if (!settings.lock_rotation) {
     was_enabled_ = false;
-    return {0.0f, false};
+    has_valid_theta_ = false;
+    last_valid_theta_rad_ = 0.0f;
+    return {0.0f, true, false, false};
   }
 
   if (!was_enabled_) {
     reference_roll_rad_.reset();
+    has_valid_theta_ = false;
+    last_valid_theta_rad_ = 0.0f;
     was_enabled_ = true;
   }
 
-  if (!geom.valid || !std::isfinite(geom.roll_rad)) {
-    return {0.0f, false};
+  if (!geom.valid || !geom.rotation_valid || !std::isfinite(geom.roll_rad)) {
+    if (has_valid_theta_) {
+      return {last_valid_theta_rad_, false, true, false};
+    }
+    return {0.0f, false, false, false};
   }
 
   float ref_roll = 0.0f;
@@ -116,7 +146,9 @@ RollLockController::Result RollLockController::update(const Geometry& geom,
       settings.rotation_max_degrees * (std::numbers::pi_v<float> / 180.0f);
   const float clamped = std::clamp(raw_theta, -max_rad, max_rad);
   const bool saturated = (clamped != raw_theta);
-  return {clamped, saturated};
+  last_valid_theta_rad_ = clamped;
+  has_valid_theta_ = true;
+  return {clamped, true, false, saturated};
 }
 
 } // namespace face_lock

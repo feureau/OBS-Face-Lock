@@ -361,10 +361,17 @@ bool run_landmark_test(const MaxineSdkLoader& loader,
       }
 
       const Geometry geom = extract_face_geometry(sample, TrackingAnchor::WeightedLandmarks, 0.15f);
-      if (!geom.valid || !std::isfinite(geom.anchor_px.x) || !std::isfinite(geom.anchor_px.y)) {
+      if (!geom.valid || !geom.position_valid || !geom.scale_valid || !geom.rotation_valid ||
+          !std::isfinite(geom.anchor_px.x) || !std::isfinite(geom.anchor_px.y)) {
         std::cerr << "[FAIL] Geometry extraction failed\n";
         return false;
       }
+
+      constexpr float kRadToDeg = 180.0f / 3.14159265f;
+      std::cout << "[INFO] " << landmark_count << "-pt pose ypr=("
+                << (geom.yaw_rad * kRadToDeg) << "," << (geom.pitch_rad * kRadToDeg) << ","
+                << (geom.roll_rad * kRadToDeg) << ") deg, residual=" << geom.fitting_residual
+                << ", size_px=" << geom.size_px << "\n";
 
       FilterSettings s{};
       const Transform xform = compute_transform(src_w, src_h, src_w, src_h, s, geom.anchor_px, true,

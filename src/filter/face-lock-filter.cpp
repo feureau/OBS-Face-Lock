@@ -17,7 +17,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <mutex>
+#include <numbers>
 #include <string>
 
 namespace face_lock {
@@ -137,6 +140,13 @@ struct DiagnosticSnapshot {
   Vec2 raw_anchor_px{};
   Vec2 src_anchor_px{};
   Vec2 target_px{};
+  float yaw_deg = 0.0f;
+  float pitch_deg = 0.0f;
+  float roll_deg = 0.0f;
+  float fitting_residual = 0.0f;
+  bool scale_valid = false;
+  bool rotation_valid = false;
+  MotionOutput motion{};
   Transform xform{};
   TrackingState state = TrackingState::Uninitialized;
   std::string fallback_reason;
@@ -197,6 +207,8 @@ struct FaceLockFilter {
 
   std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
   std::chrono::steady_clock::time_point last_log_time{};
+  std::ofstream diag_csv_;
+  bool diag_csv_header_written_ = false;
   bool logged_runtime_error = false;
   bool is_d3d11 = false;
 
@@ -216,10 +228,40 @@ void filter_update(void* data, obs_data_t* settings) {
   auto* filter = static_cast<FaceLockFilter*>(data);
   if (!filter) return;
   const FilterSettings next = read_filter_settings(settings);
+  bool smoothing_changed = false;
+  bool re_enabled = false;
   {
     std::lock_guard<std::mutex> lock(filter->settings_mutex);
+    const FilterSettings& prev = filter->settings;
+    re_enabled = (!prev.enabled && next.enabled);
+    smoothing_changed =
+        (prev.tracking_mode != next.tracking_mode) ||
+        (prev.stabilization_preset != next.stabilization_preset) ||
+        (prev.smoothing_algorithm != next.smoothing_algorithm) ||
+        (prev.adaptive_smoothing != next.adaptive_smoothing) ||
+        (prev.position_smoothing != next.position_smoothing) ||
+        (prev.scale_smoothing != next.scale_smoothing) ||
+        (prev.rotation_smoothing != next.rotation_smoothing) ||
+        (prev.motion_responsiveness != next.motion_responsiveness);
     filter->settings = next;
     ++filter->settings_version;
+    if (re_enabled) {
+      filter->motion_ctrl.reset(filter->epoch, "filter_re_enabled");
+    }
+  }
+  if (smoothing_changed) {
+    obs_log(LOG_INFO,
+            "[settings] preset=%s mode=%s algo=%s adaptive=%d pos_sm=%.0f%% (fc=%.2fHz) "
+            "scale_sm=%.0f%% (fc=%.2fHz) rot_sm=%.0f%% (fc=%.2fHz) resp=%.0f%%",
+            to_string(next.stabilization_preset), to_string(next.tracking_mode),
+            to_string(next.smoothing_algorithm), next.adaptive_smoothing ? 1 : 0,
+            next.position_smoothing * 100.0f,
+            position_smoothing_to_min_cutoff_hz(next.position_smoothing),
+            next.scale_smoothing * 100.0f,
+            scale_smoothing_to_min_cutoff_hz(next.scale_smoothing),
+            next.rotation_smoothing * 100.0f,
+            rotation_smoothing_to_min_cutoff_hz(next.rotation_smoothing),
+            next.motion_responsiveness * 100.0f);
   }
   if (!MaxineSdkLoader::instance().capabilities().available && !next.maxine_root.empty()) {
     MaxineSdkLoader::instance().initialize(next.maxine_root);
@@ -326,6 +368,10 @@ void filter_destroy(void* data) {
   }
   obs_leave_graphics();
 
+  if (filter->diag_csv_.is_open()) {
+    filter->diag_csv_.close();
+  }
+
   delete filter;
 }
 
@@ -420,8 +466,10 @@ void log_diagnostics_if_needed(FaceLockFilter* filter,
   obs_log(force_error_log ? LOG_WARNING : LOG_INFO,
           "[diag] sdk=%s avail=%d adapter=\"%s\" src=%ux%u (%s/%s) det=%ux%u(BGRA_UNORM) "
           "out=%ux%u(%s) interop=%d(fmt=%d,st=%d) nvar=%d(st=%d) faces=%u lm=%zu "
-          "qual=%.3f anchor_conf=%.3f raw=(%.1f,%.1f) src_a=(%.1f,%.1f) tgt=(%.1f,%.1f) "
-          "D=(%.1f,%.1f) scale=%.3f state=%s fallback=\"%s\" infer=%.2fms total=%.2fms",
+          "qual=%.3f ypr=(%.1f,%.1f,%.1f) res=%.3f sv=%d rv=%d "
+          "raw=(%.1f,%.1f) filt=(%.1f,%.1f) pos_fc=%.2f(a=%.3f) scl_raw=%.3f scl_filt=%.3f(fc=%.2f,h=%d) "
+          "rot_filt=%.2fdeg(fc=%.2f,h=%d) D=(%.1f,%.1f) dt=%.1fms inits=%u resets=%u(%s) "
+          "state=%s fallback=\"%s\" infer=%.2fms total=%.2fms",
           caps.sdk_version.c_str(), caps.available ? 1 : 0,
           filter->interop.adapter_name().c_str(),
           diag.src_w, diag.src_h, color_space_name(diag.source_space),
@@ -432,12 +480,18 @@ void log_diagnostics_if_needed(FaceLockFilter* filter,
           static_cast<int>(filter->interop.last_nvcv_status()),
           diag.tracker_ok ? 1 : 0, static_cast<int>(filter->tracker.last_status()),
           diag.detected_faces, diag.landmark_count,
-          diag.quality, diag.anchor_confidence,
-          diag.raw_anchor_px.x, diag.raw_anchor_px.y,
+          diag.quality, diag.yaw_deg, diag.pitch_deg, diag.roll_deg,
+          diag.fitting_residual, diag.scale_valid ? 1 : 0, diag.rotation_valid ? 1 : 0,
           diag.src_anchor_px.x, diag.src_anchor_px.y,
-          diag.target_px.x, diag.target_px.y,
+          diag.motion.anchor_px.x, diag.motion.anchor_px.y,
+          diag.motion.pos_diag.effective_cutoff_hz, diag.motion.pos_diag.alpha,
+          diag.motion.scale_diag.raw, diag.motion.scale_correction,
+          diag.motion.scale_diag.effective_cutoff_hz, diag.motion.scale_diag.held ? 1 : 0,
+          diag.motion.theta_rad * (180.0f / std::numbers::pi_v<float>),
+          diag.motion.rot_diag.effective_cutoff_hz, diag.motion.rot_diag.held ? 1 : 0,
           diag.xform.translation.x, diag.xform.translation.y,
-          std::hypot(diag.xform.linear.m00, diag.xform.linear.m10),
+          diag.motion.dt_sec * 1000.0f, diag.motion.init_count, diag.motion.reset_count,
+          diag.motion.last_reset_reason.c_str(),
           tracking_state_name(diag.state),
           diag.fallback_reason.c_str(),
           diag.inference_ms, diag.total_ms);
@@ -592,11 +646,18 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
   }
 
   if (has_geom) {
+    constexpr float kRadToDeg = 180.0f / std::numbers::pi_v<float>;
     diag.anchor_confidence = geom.anchor_confidence;
     diag.src_anchor_px = geom.anchor_px;
     diag.raw_anchor_px = {
         geom.anchor_px.x * static_cast<float>(det_w) / static_cast<float>(src_w),
         geom.anchor_px.y * static_cast<float>(det_h) / static_cast<float>(src_h)};
+    diag.yaw_deg = geom.yaw_rad * kRadToDeg;
+    diag.pitch_deg = geom.pitch_rad * kRadToDeg;
+    diag.roll_deg = geom.roll_rad * kRadToDeg;
+    diag.fitting_residual = geom.fitting_residual;
+    diag.scale_valid = geom.scale_valid;
+    diag.rotation_valid = geom.rotation_valid;
   }
 
   const float base_scale = compute_base_scale(src_w, src_h, out_w, out_h);
@@ -604,8 +665,11 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
   const auto roll_res = filter->roll_ctrl.update(geom, s);
 
   const MotionOutput motion = filter->motion_ctrl.update(
-      filter->epoch, timestamp_ns, src_w, src_h, has_geom, geom.anchor_px, scale_res.correction,
-      roll_res.theta_rad, s);
+      filter->epoch, timestamp_ns, src_w, src_h,
+      has_geom && geom.position_valid, geom.anchor_px,
+      scale_res.valid || scale_res.held, scale_res.correction,
+      roll_res.valid || roll_res.held, roll_res.theta_rad, s);
+  diag.motion = motion;
   diag.state = motion.state;
 
   Transform xform{};
@@ -626,6 +690,33 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
   diag.xform = xform;
   diag.total_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+
+  if (s.diagnostic_csv_export) {
+    if (!filter->diag_csv_.is_open()) {
+      const char* tmp = std::getenv("TEMP");
+      const std::string csv_path = std::string(tmp ? tmp : ".") + "\\obs-face-lock-diag.csv";
+      filter->diag_csv_.open(csv_path, std::ios::out | std::ios::trunc);
+      filter->diag_csv_header_written_ = false;
+    }
+    if (filter->diag_csv_.is_open()) {
+      if (!filter->diag_csv_header_written_) {
+        filter->diag_csv_ << "tick,dt_ms,raw_x,raw_y,filt_x,filt_y,yaw_deg,pitch_deg,roll_deg,"
+                             "residual,raw_scale,filt_scale,raw_rot,filt_rot,tx,ty,infer_ms,total_ms\n";
+        filter->diag_csv_header_written_ = true;
+      }
+      filter->diag_csv_ << filter->render_tick << "," << (motion.dt_sec * 1000.0f) << ","
+                        << diag.src_anchor_px.x << "," << diag.src_anchor_px.y << ","
+                        << motion.anchor_px.x << "," << motion.anchor_px.y << ","
+                        << diag.yaw_deg << "," << diag.pitch_deg << "," << diag.roll_deg << ","
+                        << diag.fitting_residual << ","
+                        << scale_res.correction << "," << motion.scale_correction << ","
+                        << roll_res.theta_rad << "," << motion.theta_rad << ","
+                        << xform.translation.x << "," << xform.translation.y << ","
+                        << diag.inference_ms << "," << diag.total_ms << "\n";
+    }
+  } else if (filter->diag_csv_.is_open()) {
+    filter->diag_csv_.close();
+  }
 
   log_diagnostics_if_needed(filter, s, diag, error_transition);
   return xform;

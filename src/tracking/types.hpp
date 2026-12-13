@@ -64,6 +64,15 @@ struct Geometry {
   float roll_rad = 0.0f;
   bool valid = false;
   float anchor_confidence = 0.0f;
+  float yaw_rad = 0.0f;
+  float pitch_rad = 0.0f;
+  float fitting_residual = 0.0f;
+  float position_confidence = 0.0f;
+  float scale_confidence = 0.0f;
+  float rotation_confidence = 0.0f;
+  bool position_valid = false;
+  bool scale_valid = false;
+  bool rotation_valid = false;
 };
 
 struct Transform {
@@ -152,6 +161,21 @@ enum class DiagnosticMode : int {
   ForcedTranslation200Px = 4,
   LandmarkOverlay = 5,
   AnchorOverlay = 6,
+};
+
+enum class SmoothingAlgorithm : int {
+  None = 0,
+  LowPass = 1,
+  OneEuro = 2,
+  FixedDiagnostic01Hz = 3,
+};
+
+enum class StabilizationPreset : int {
+  HardLock = 0,
+  BalancedLock = 1,
+  StableLock = 2,
+  SmoothFollow = 3,
+  Custom = 4,
 };
 
 } // namespace face_lock

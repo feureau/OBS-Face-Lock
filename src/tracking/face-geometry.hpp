@@ -13,6 +13,8 @@ class ScaleLockController {
 public:
   struct Result {
     float correction = 1.0f;
+    bool valid = false;
+    bool held = false;
     bool saturated = false;
   };
 
@@ -29,6 +31,8 @@ public:
 
 private:
   std::optional<float> reference_size_px_;
+  float last_valid_correction_ = 1.0f;
+  bool has_valid_correction_ = false;
   bool was_enabled_ = false;
 };
 
@@ -36,6 +40,8 @@ class RollLockController {
 public:
   struct Result {
     float theta_rad = 0.0f;
+    bool valid = false;
+    bool held = false;
     bool saturated = false;
   };
 
@@ -49,6 +55,8 @@ public:
 
 private:
   std::optional<float> reference_roll_rad_;
+  float last_valid_theta_rad_ = 0.0f;
+  bool has_valid_theta_ = false;
   bool was_enabled_ = false;
 };
 

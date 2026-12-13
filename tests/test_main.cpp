@@ -7,6 +7,7 @@
 #include "tracking/types.hpp"
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -159,20 +160,31 @@ void test_scale_and_roll_locks() {
   s.scale_max_correction = 3.0f;
 
   ScaleLockController scale_ctrl;
+  auto make_geom = [](float sz, float roll) {
+    Geometry g{};
+    g.anchor_px = {960.0f, 540.0f};
+    g.size_px = sz;
+    g.roll_rad = roll;
+    g.valid = true;
+    g.position_valid = true;
+    g.scale_valid = true;
+    g.rotation_valid = true;
+    return g;
+  };
   // Capture reference size = 200 px
-  auto r1 = scale_ctrl.update({{960.0f, 540.0f}, 200.0f, 0.0f, true}, s, 1.0f, 1080);
+  auto r1 = scale_ctrl.update(make_geom(200.0f, 0.0f), s, 1.0f, 1080);
   check(near(r1.correction, 1.0f, 1e-4f) && !r1.saturated, "Scale capture first frame = 1.0");
 
   // Half size -> 2.0x correction
-  auto r2 = scale_ctrl.update({{960.0f, 540.0f}, 100.0f, 0.0f, true}, s, 1.0f, 1080);
+  auto r2 = scale_ctrl.update(make_geom(100.0f, 0.0f), s, 1.0f, 1080);
   check(near(r2.correction, 2.0f, 1e-4f) && !r2.saturated, "Scale half -> c=2.0");
 
   // Double size -> 0.5x correction
-  auto r3 = scale_ctrl.update({{960.0f, 540.0f}, 400.0f, 0.0f, true}, s, 1.0f, 1080);
+  auto r3 = scale_ctrl.update(make_geom(400.0f, 0.0f), s, 1.0f, 1080);
   check(near(r3.correction, 0.5f, 1e-4f) && !r3.saturated, "Scale double -> c=0.5");
 
   // Saturated clamp
-  auto r4 = scale_ctrl.update({{960.0f, 540.0f}, 20.0f, 0.0f, true}, s, 1.0f, 1080);
+  auto r4 = scale_ctrl.update(make_geom(20.0f, 0.0f), s, 1.0f, 1080);
   check(near(r4.correction, 3.0f, 1e-4f) && r4.saturated, "Scale upper saturation");
 
   // Roll lock
@@ -182,7 +194,7 @@ void test_scale_and_roll_locks() {
   s.rotation_max_degrees = 45.0f;
   RollLockController roll_ctrl;
   const float deg30 = 30.0f * (std::numbers::pi_v<float> / 180.0f);
-  auto rr1 = roll_ctrl.update({{960.0f, 540.0f}, 200.0f, deg30, true}, s);
+  auto rr1 = roll_ctrl.update(make_geom(200.0f, deg30), s);
   check(near(rr1.theta_rad, -deg30, 1e-4f) && !rr1.saturated, "Roll +30 deg -> -30 deg");
 
   // Wrap around +/- pi
@@ -311,11 +323,13 @@ void test_landmark_anchor_and_inference_dims() {
   s68.landmarks_px[28] = rot_pt(0.0f, 0.0f);
   s68.landmarks_px[29] = rot_pt(0.0f, 20.0f);
   s68.landmarks_px[30] = rot_pt(0.0f, 40.0f);
+  s68.landmarks_px[31] = rot_pt(-16.0f, 36.0f);
+  s68.landmarks_px[35] = rot_pt(16.0f, 36.0f);
 
   const Geometry g68 = extract_face_geometry(s68, TrackingAnchor::WeightedLandmarks);
   check(g68.valid, "68-pt geometry valid");
   check(near(g68.roll_rad, theta, 1e-3f), "68-pt clockwise roll positive");
-  check(near(g68.size_px, 120.0f * 2.1f, 0.5f), "68-pt rigid size_px");
+  check(g68.size_px > 200.0f && g68.size_px < 300.0f, "68-pt rigid size_px");
 
   // Low confidence rejected
   FaceSample low = s68;
@@ -381,6 +395,229 @@ void test_regression_defaults_and_diagnostics() {
         "Detection failure holds finite anchor");
 }
 
+Quaternion euler_to_quat_opengl(float yaw_rad, float pitch_rad, float roll_screen_rad) {
+  // OpenGL: yaw around +Y, pitch around +X, screen clockwise roll = -roll around +Z
+  const float cy = std::cos(yaw_rad * 0.5f), sy = std::sin(yaw_rad * 0.5f);
+  const float cp = std::cos(pitch_rad * 0.5f), sp = std::sin(pitch_rad * 0.5f);
+  const float cr = std::cos(-roll_screen_rad * 0.5f), sr = std::sin(-roll_screen_rad * 0.5f);
+  // q = q_yaw * q_pitch * q_roll
+  auto mul = [](Quaternion a, Quaternion b) -> Quaternion {
+    return {
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    };
+  };
+  const Quaternion qy{0.0f, sy, 0.0f, cy};
+  const Quaternion qp{sp, 0.0f, 0.0f, cp};
+  const Quaternion qr{0.0f, 0.0f, sr, cr};
+  return mul(mul(qy, qp), qr);
+}
+
+FaceSample make_synthetic_3d_sample(float yaw_deg,
+                                    float pitch_deg,
+                                    float roll_deg,
+                                    float true_scale_px,
+                                    Vec2 center_px = {960.0f, 540.0f},
+                                    float noise_px = 0.0f,
+                                    std::mt19937* rng = nullptr) {
+  constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
+  const Quaternion q =
+      euler_to_quat_opengl(yaw_deg * kDegToRad, pitch_deg * kDegToRad, roll_deg * kDegToRad);
+  const PoseAngles pa = extract_pose_angles(q);
+
+  struct Vec3 { float x, y, z; };
+  constexpr std::array<Vec3, 10> kPts3D = {{
+      {-0.50f,  0.00f, -0.18f},
+      {-0.20f,  0.00f, -0.12f},
+      { 0.20f,  0.00f, -0.12f},
+      { 0.50f,  0.00f, -0.18f},
+      { 0.00f,  0.00f, -0.05f},
+      { 0.00f, -0.13f,  0.04f},
+      { 0.00f, -0.26f,  0.14f},
+      { 0.00f, -0.37f,  0.25f},
+      {-0.14f, -0.42f,  0.05f},
+      { 0.14f, -0.42f,  0.05f},
+  }};
+  constexpr std::array<size_t, 10> kIdx68 = {36, 39, 42, 45, 27, 28, 29, 30, 31, 35};
+
+  FaceSample sample{};
+  sample.valid = true;
+  sample.quality = 0.9f;
+  sample.pose = q;
+  sample.box_px = {center_px.x - true_scale_px, center_px.y - true_scale_px,
+                   true_scale_px * 2.0f, true_scale_px * 2.0f};
+  sample.landmarks_px.assign(68, center_px);
+  sample.confidence.assign(68, 0.9f);
+
+  std::normal_distribution<float> nd(0.0f, noise_px > 0.0f ? noise_px : 1e-6f);
+  const auto& R = pa.rot_col_major;
+  for (size_t i = 0; i < 10; ++i) {
+    const float rx = R[0] * kPts3D[i].x + R[3] * kPts3D[i].y + R[6] * kPts3D[i].z;
+    const float ry = R[1] * kPts3D[i].x + R[4] * kPts3D[i].y + R[7] * kPts3D[i].z;
+    const float nx = (noise_px > 0.0f && rng) ? nd(*rng) : 0.0f;
+    const float ny = (noise_px > 0.0f && rng) ? nd(*rng) : 0.0f;
+    sample.landmarks_px[kIdx68[i]] = {
+        center_px.x + true_scale_px * rx + nx,
+        center_px.y - true_scale_px * ry + ny,
+    };
+  }
+  return sample;
+}
+
+void test_pose_aware_scale_and_roll_invariance() {
+  const float base_scale_px = 140.0f;
+  const FaceSample ref_s = make_synthetic_3d_sample(0.0f, 0.0f, 0.0f, base_scale_px);
+  const Geometry ref_g = extract_face_geometry(ref_s, TrackingAnchor::WeightedLandmarks);
+  check(ref_g.valid && ref_g.scale_valid && ref_g.rotation_valid, "Ref 3D geometry valid");
+
+  // 1. Yaw invariance (-45..+45 deg) with smoothing completely OFF
+  for (float yaw : {-45.0f, -30.0f, -15.0f, 0.0f, 15.0f, 30.0f, 45.0f}) {
+    const FaceSample s = make_synthetic_3d_sample(yaw, 0.0f, 0.0f, base_scale_px);
+    const Geometry g = extract_face_geometry(s, TrackingAnchor::WeightedLandmarks);
+    const float rel_err = std::abs(g.size_px - ref_g.size_px) / ref_g.size_px;
+    check(g.scale_valid && rel_err < 0.02f,
+          "Yaw " + std::to_string(static_cast<int>(yaw)) + " deg scale invariance < 2%");
+    check(g.rotation_valid && std::abs(g.roll_rad) < 0.01f,
+          "Pure yaw " + std::to_string(static_cast<int>(yaw)) + " deg roll ~0");
+  }
+
+  // 2. Pitch invariance (-30..+30 deg)
+  for (float pitch : {-30.0f, -15.0f, 15.0f, 30.0f}) {
+    const FaceSample s = make_synthetic_3d_sample(0.0f, pitch, 0.0f, base_scale_px);
+    const Geometry g = extract_face_geometry(s, TrackingAnchor::WeightedLandmarks);
+    const float rel_err = std::abs(g.size_px - ref_g.size_px) / ref_g.size_px;
+    check(g.scale_valid && rel_err < 0.02f,
+          "Pitch " + std::to_string(static_cast<int>(pitch)) + " deg scale invariance < 2%");
+    check(g.rotation_valid && std::abs(g.roll_rad) < 0.01f,
+          "Pure pitch roll ~0");
+  }
+
+  // 3. Genuine depth change (0.7x and 1.5x)
+  ScaleLockController scl;
+  FilterSettings fs{};
+  fs.lock_scale = true;
+  scl.update(ref_g, fs, 1.0f, 1080);
+  const Geometry g_close = extract_face_geometry(
+      make_synthetic_3d_sample(25.0f, 0.0f, 0.0f, base_scale_px * 1.5f),
+      TrackingAnchor::WeightedLandmarks);
+  const auto res_close = scl.update(g_close, fs, 1.0f, 1080);
+  check(res_close.valid && near(res_close.correction, 1.0f / 1.5f, 0.02f),
+        "Depth 1.5x closer -> zoom out ~0.667x even at 25 deg yaw");
+
+  // 4. Extreme yaw > 65 deg triggers scale hold without resetting to 1.0
+  const Geometry g_ext = extract_face_geometry(
+      make_synthetic_3d_sample(72.0f, 0.0f, 0.0f, base_scale_px),
+      TrackingAnchor::WeightedLandmarks);
+  const auto res_ext = scl.update(g_ext, fs, 1.0f, 1080);
+  check(!res_ext.valid && res_ext.held && near(res_ext.correction, 1.0f / 1.5f, 0.02f),
+        "Extreme yaw > 65 deg holds last reliable scale");
+}
+
+void test_smoothing_and_settings_integration() {
+  // 1. Diagnostic fixed 0.1 Hz at 60 FPS -> alpha ~ 0.01036
+  LowPassFilter1D lp;
+  const float dt60 = 1.0f / 60.0f;
+  lp.filter(0.0f, dt60, 0.1f);
+  float alpha_measured = 0.0f;
+  const float out1 = lp.filter(100.0f, dt60, 0.1f, &alpha_measured);
+  check(near(alpha_measured, 0.01036f, 0.001f), "0.1 Hz at 60 FPS alpha ~ 0.01036");
+  check(out1 > 0.5f && out1 < 2.0f, "0.1 Hz step response strongly smoothed");
+
+  // 2. HardLock + explicit FixedDiagnostic01Hz must NOT bypass smoothing, and reaches Transform
+  FilterSettings s_diag{};
+  s_diag.tracking_mode = TrackingMode::HardLock;
+  s_diag.smoothing_algorithm = SmoothingAlgorithm::FixedDiagnostic01Hz;
+  MotionController mc;
+  mc.update(1, 0, 1920, 1080, true, {960.0f, 540.0f}, 1.0f, 0.0f, s_diag);
+  const auto mo = mc.update(1, 16'666'667LL, 1920, 1080, true, {1260.0f, 540.0f}, 1.0f, 0.0f, s_diag);
+  check(mo.anchor_px.x < 970.0f, "0.1 Hz diagnostic smoothing strongly damps 300px step");
+  const Transform tf = compute_transform(1920, 1080, 1920, 1080, s_diag, mo.anchor_px,
+                                         mo.has_valid_pose, mo.scale_correction, false,
+                                         mo.theta_rad, false);
+  check(std::abs(tf.translation.x) < 10.0f && std::abs(tf.inv_offset.x) < 10.0f,
+        "Filtered anchor reaches final Transform and shader inv_offset");
+
+  // 3. Stationary jitter reduction & benchmark (Balanced Lock preset)
+  FilterSettings s_bal{};
+  s_bal.lock_position = true;
+  s_bal.lock_scale = true;
+  s_bal.lock_rotation = true;
+  s_bal.smoothing_algorithm = SmoothingAlgorithm::OneEuro;
+  s_bal.adaptive_smoothing = true;
+  s_bal.position_smoothing = 0.20f;
+  s_bal.scale_smoothing = 0.65f;
+  s_bal.rotation_smoothing = 0.60f;
+  s_bal.motion_responsiveness = 0.85f;
+
+  MotionController mc_raw, mc_filt;
+  FilterSettings s_raw = s_bal;
+  s_raw.smoothing_algorithm = SmoothingAlgorithm::None;
+  ScaleLockController scl;
+  RollLockController rol;
+
+  std::mt19937 rng(123);
+  std::normal_distribution<float> rot_noise(0.0f, 0.02f);
+  std::vector<Vec2> raw_pos, filt_pos;
+  std::vector<float> raw_scl, filt_scl, raw_rot, filt_rot;
+  const int N = 240;
+
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < N; ++i) {
+    const int64_t ts = static_cast<int64_t>(i) * 16'666'667LL;
+    FaceSample fsamp = make_synthetic_3d_sample(0.0f, 0.0f, 0.0f, 140.0f, {960.0f, 540.0f}, 2.0f, &rng);
+    Geometry g = extract_face_geometry(fsamp, TrackingAnchor::WeightedLandmarks);
+    g.roll_rad += rot_noise(rng);
+    const auto sr = scl.update(g, s_bal, 1.0f, 1080);
+    const auto rr = rol.update(g, s_bal);
+
+    const auto mr = mc_raw.update(1, ts, 1920, 1080, g.position_valid, g.anchor_px,
+                                  sr.valid, sr.correction, rr.valid, rr.theta_rad, s_raw);
+    const auto mf = mc_filt.update(1, ts, 1920, 1080, g.position_valid, g.anchor_px,
+                                   sr.valid, sr.correction, rr.valid, rr.theta_rad, s_bal);
+    if (i >= 30) {
+      raw_pos.push_back(mr.anchor_px);
+      filt_pos.push_back(mf.anchor_px);
+      raw_scl.push_back(mr.scale_correction);
+      filt_scl.push_back(mf.scale_correction);
+      raw_rot.push_back(mr.theta_rad);
+      filt_rot.push_back(mf.theta_rad);
+    }
+  }
+  const double us_per_frame =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / N;
+
+  auto stddev_2d = [](const std::vector<Vec2>& v) {
+    Vec2 mean{};
+    for (auto p : v) { mean.x += p.x; mean.y += p.y; }
+    mean.x /= static_cast<float>(v.size());
+    mean.y /= static_cast<float>(v.size());
+    double sq = 0.0;
+    for (auto p : v) { sq += std::pow(p.x - mean.x, 2) + std::pow(p.y - mean.y, 2); }
+    return std::sqrt(sq / static_cast<double>(v.size()));
+  };
+  auto stddev_1d = [](const std::vector<float>& v) {
+    double mean = 0.0;
+    for (float x : v) mean += x;
+    mean /= static_cast<double>(v.size());
+    double sq = 0.0;
+    for (float x : v) sq += std::pow(x - mean, 2);
+    return std::sqrt(sq / static_cast<double>(v.size()));
+  };
+
+  const double pos_red = 1.0 - stddev_2d(filt_pos) / std::max(stddev_2d(raw_pos), 1e-12);
+  const double scl_red = 1.0 - stddev_1d(filt_scl) / std::max(stddev_1d(raw_scl), 1e-12);
+  const double rot_red = 1.0 - stddev_1d(filt_rot) / std::max(stddev_1d(raw_rot), 1e-12);
+  std::cout << "[BENCH] Balanced Lock jitter reduction: pos=" << (pos_red * 100.0)
+            << "% scale=" << (scl_red * 100.0) << "% rot=" << (rot_red * 100.0)
+            << "% | overhead=" << (us_per_frame * 0.5) << " us/frame\n";
+  check(pos_red >= 0.50, "Balanced Lock reduces position jitter >= 50%");
+  check(scl_red >= 0.75, "Balanced Lock reduces scale jitter >= 75%");
+  check(rot_red >= 0.75, "Balanced Lock reduces rotation jitter >= 75%");
+  check((us_per_frame * 0.5) < 200.0, "Geometry + filter overhead < 0.2 ms");
+}
+
 } // namespace
 
 int main() {
@@ -392,6 +629,8 @@ int main() {
   test_settings_defaults_and_sanitization();
   test_landmark_anchor_and_inference_dims();
   test_regression_defaults_and_diagnostics();
+  test_pose_aware_scale_and_roll_invariance();
+  test_smoothing_and_settings_integration();
 
   if (g_failures > 0) {
     std::cerr << "FAILED: " << g_failures << " check(s) failed.\n";

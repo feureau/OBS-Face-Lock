@@ -32,6 +32,14 @@ struct FilterSettings {
   float adaptive_beta = 5.0f;
   int smooth_response_ms = 200;
 
+  StabilizationPreset stabilization_preset = StabilizationPreset::HardLock;
+  SmoothingAlgorithm smoothing_algorithm = SmoothingAlgorithm::None;
+  bool adaptive_smoothing = false;
+  float position_smoothing = 0.0f;
+  float position_responsiveness = 1.0f;
+  float motion_responsiveness = 1.0f;
+  float derivative_cutoff_hz = 1.0f;
+
   ScaleReference scale_reference = ScaleReference::CaptureCurrent;
   float target_face_height = 0.30f;
   float scale_min_correction = 0.5f;
@@ -73,11 +81,22 @@ struct FilterSettings {
 
   bool debug_overlay = false;
   bool performance_logging = false;
+  bool diagnostic_csv_export = false;
   DiagnosticMode diagnostic_mode = DiagnosticMode::FullStabilization;
   std::string maxine_root;
 };
 
 void sanitize_settings(FilterSettings& s);
+
+// Nonlinear slider [0..1] -> cutoff frequency (Hz); 0.0 returns 0.0 (bypass)
+float position_smoothing_to_min_cutoff_hz(float pct);
+float scale_smoothing_to_min_cutoff_hz(float pct);
+float rotation_smoothing_to_min_cutoff_hz(float pct);
+
+// Unit-specific One Euro beta mappings from responsiveness [0..1]
+float responsiveness_to_position_beta(float responsiveness);
+float responsiveness_to_scale_beta(float responsiveness);
+float responsiveness_to_rotation_beta(float responsiveness);
 
 std::pair<uint32_t, uint32_t> resolve_output_dimensions(const FilterSettings& s,
                                                         uint32_t source_width,
@@ -94,6 +113,8 @@ const char* to_string(LostFaceAction v);
 const char* to_string(SwitchTransition v);
 const char* to_string(OutputResolutionPreset v);
 const char* to_string(DiagnosticMode v);
+const char* to_string(SmoothingAlgorithm v);
+const char* to_string(StabilizationPreset v);
 
 EdgeHandling parse_edge_handling(std::string_view str);
 TrackingMode parse_tracking_mode(std::string_view str);
@@ -105,6 +126,8 @@ LostFaceAction parse_lost_face_action(std::string_view str);
 SwitchTransition parse_switch_transition(std::string_view str);
 OutputResolutionPreset parse_output_resolution(std::string_view str);
 DiagnosticMode parse_diagnostic_mode(std::string_view str);
+SmoothingAlgorithm parse_smoothing_algorithm(std::string_view str);
+StabilizationPreset parse_stabilization_preset(std::string_view str);
 
 // Maps legacy setting key names (e.g. "lock_face_size" -> "lock_scale")
 std::string_view normalize_legacy_setting_key(std::string_view key);
