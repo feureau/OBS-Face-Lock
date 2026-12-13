@@ -74,19 +74,50 @@ struct FilterSettings {
   StabilizationGeometry stabilization_geometry = StabilizationGeometry::Rigid10;
   bool temporal_optimization = false;
 
-  // Facial Reshaping (FX1 - FX3, all neutral/disabled by default)
+  // Facial Reshaping (FX1 - FX4, all neutral/disabled by default)
   bool fx_reshape_enabled = false;
+  ReshapingPreset fx_reshape_preset = ReshapingPreset::Neutral;
   float fx_reshape_strength = 1.0f;
   float fx_eye_size = 0.0f;
   bool fx_eye_independent = false;
   float fx_eye_left_size = 0.0f;
   float fx_eye_right_size = 0.0f;
+  float fx_eye_spacing = 0.0f;
+  float fx_eye_vertical = 0.0f;
+  float fx_eye_width = 0.0f;
+  float fx_eye_height = 0.0f;
+  float fx_eye_tilt = 0.0f;
   float fx_nose_size = 0.0f;
   float fx_nose_width = 0.0f;
   float fx_nose_length = 0.0f;
   float fx_face_width = 0.0f;
   float fx_cheek_width = 0.0f;
   float fx_lower_face_width = 0.0f;
+  float fx_jaw_width = 0.0f;
+  float fx_jaw_shape = 0.0f;
+  float fx_chin_length = 0.0f;
+  float fx_chin_width = 0.0f;
+  float fx_lip_size = 0.0f;
+  float fx_lip_thickness = 0.0f;
+  float fx_mouth_width = 0.0f;
+  float fx_cheekbone_width = 0.0f;
+
+  // Beauty & Retouching (FX5, all disabled/neutral by default)
+  bool beauty_enabled = false;
+  BeautyPreset beauty_preset = BeautyPreset::Neutral;
+  BeautyQuality beauty_quality = BeautyQuality::Balanced;
+  float beauty_master_strength = 1.0f;
+  float beauty_skin_smoothing = 0.0f;
+  float beauty_detail_preservation = 1.0f;
+  float beauty_blemish_softening = 0.0f;
+  float beauty_skin_brightness = 0.0f;
+  float beauty_skin_warmth = 0.0f;
+  float beauty_skin_saturation = 0.0f;
+  float beauty_tone_evenness = 0.0f;
+  float beauty_under_eye = 0.0f;
+  float beauty_shine_reduction = 0.0f;
+  float beauty_eye_brightening = 0.0f;
+  float beauty_teeth_whitening = 0.0f;
 
   int lost_face_hold_ms = 500;
   LostFaceAction lost_face_action = LostFaceAction::ReturnToBaseline;
@@ -133,6 +164,9 @@ const char* to_string(DiagnosticMode v);
 const char* to_string(SmoothingAlgorithm v);
 const char* to_string(StabilizationPreset v);
 const char* to_string(StabilizationGeometry v);
+const char* to_string(ReshapingPreset v);
+const char* to_string(BeautyPreset v);
+const char* to_string(BeautyQuality v);
 
 EdgeHandling parse_edge_handling(std::string_view str);
 TrackingMode parse_tracking_mode(std::string_view str);
@@ -147,6 +181,9 @@ DiagnosticMode parse_diagnostic_mode(std::string_view str);
 SmoothingAlgorithm parse_smoothing_algorithm(std::string_view str);
 StabilizationPreset parse_stabilization_preset(std::string_view str);
 StabilizationGeometry parse_stabilization_geometry(std::string_view str);
+ReshapingPreset parse_reshaping_preset(std::string_view str);
+BeautyPreset parse_beauty_preset(std::string_view str);
+BeautyQuality parse_beauty_quality(std::string_view str);
 
 // Maps legacy setting key names (e.g. "lock_face_size" -> "lock_scale")
 std::string_view normalize_legacy_setting_key(std::string_view key);

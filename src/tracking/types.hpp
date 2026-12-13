@@ -189,6 +189,7 @@ enum class DiagnosticMode : int {
   ForcedTranslation200Px = 4,
   LandmarkOverlay = 5,
   AnchorOverlay = 6,
+  BeautyMaskPreview = 7,
 };
 
 enum class SmoothingAlgorithm : int {
@@ -205,6 +206,30 @@ enum class StabilizationPreset : int {
   StableLock = 3,
   SmoothFollow = 4,
   Custom = 5,
+};
+
+enum class ReshapingPreset : int {
+  Neutral = 0,
+  Natural = 1,
+  Subtle = 2,
+  Enhanced = 3,
+  Cartoon = 4,
+  Custom = 5,
+};
+
+enum class BeautyPreset : int {
+  Neutral = 0,
+  Natural = 1,
+  Studio = 2,
+  Glamour = 3,
+  SoftFocus = 4,
+  Custom = 5,
+};
+
+enum class BeautyQuality : int {
+  Performance = 0,
+  Balanced = 1,
+  High = 2,
 };
 
 } // namespace face_lock

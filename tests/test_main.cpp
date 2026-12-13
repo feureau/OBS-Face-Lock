@@ -1182,7 +1182,7 @@ void test_fx0_to_fx3_infrastructure_and_math() {
   const auto& rp_eye = stack.reshape_params();
   check(rp_eye.active && rp_eye.eyes_active && !rp_eye.nose_active && !rp_eye.face_width_active,
         "FX1: Eye enlargement activates eyes only");
-  check(rp_eye.right_eye.log_gain > 0.20f && rp_eye.left_eye.log_gain > 0.20f,
+  check(rp_eye.right_eye.log_gain_x > 0.20f && rp_eye.left_eye.log_gain_x > 0.20f,
         "FX1: Positive eye size produces positive log gain");
 
   // Inverse sampling for enlargement must sample closer to eye center
@@ -1198,8 +1198,8 @@ void test_fx0_to_fx3_infrastructure_and_math() {
   s_eye_ind.fx_eye_right_size = -0.60f;
   stack.reset();
   stack.update(frame, timing, s_eye_ind);
-  check(stack.reshape_params().left_eye.log_gain > 0.15f &&
-            stack.reshape_params().right_eye.log_gain < -0.15f,
+  check(stack.reshape_params().left_eye.log_gain_x > 0.15f &&
+            stack.reshape_params().right_eye.log_gain_x < -0.15f,
         "FX1: Independent eye controls support opposite signs");
 
   // 5. FX2 Nose reshaping (size, width, length)
@@ -1261,8 +1261,8 @@ void test_fx0_to_fx3_infrastructure_and_math() {
   f_yaw.faces[0].semantic = extract_semantic_landmarks(fs_yaw55);
   stack.reset();
   stack.update(f_yaw, timing, s_face);
-  check(std::abs(stack.reshape_params().left_eye.log_gain) <
-            std::abs(stack.reshape_params().right_eye.log_gain),
+  check(std::abs(stack.reshape_params().left_eye.log_gain_x) <
+            std::abs(stack.reshape_params().right_eye.log_gain_x),
         "FX1: Far-side occluded eye is attenuated at yaw=55 deg");
 
   FaceTrackingFrame f_lost = frame;
@@ -1270,9 +1270,123 @@ void test_fx0_to_fx3_infrastructure_and_math() {
   for (int i = 0; i < 15; ++i) {
     stack.update(f_lost, timing, s_face);
   }
-  check(std::abs(stack.reshape_params().right_eye.log_gain) <
-            std::abs(rp_all.right_eye.log_gain) * 0.25f,
+  check(std::abs(stack.reshape_params().right_eye.log_gain_x) <
+            std::abs(rp_all.right_eye.log_gain_x) * 0.25f,
         "FX0-FX3: Tracking loss smoothly fades deformation");
+}
+
+void test_fx4_and_fx5_infrastructure_and_math() {
+  // 1. Preset & Quality enum round-trips and defaults
+  FilterSettings def{};
+  check(!def.beauty_enabled, "FX5: beauty_enabled defaults to false");
+  check(def.beauty_preset == BeautyPreset::Neutral && def.beauty_quality == BeautyQuality::Balanced,
+        "FX5: defaults are Neutral / Balanced");
+  check(def.fx_reshape_preset == ReshapingPreset::Neutral,
+        "FX4: fx_reshape_preset defaults to Neutral");
+  for (auto rp : {ReshapingPreset::Neutral, ReshapingPreset::Natural, ReshapingPreset::Subtle,
+                  ReshapingPreset::Enhanced, ReshapingPreset::Cartoon, ReshapingPreset::Custom}) {
+    check(parse_reshaping_preset(to_string(rp)) == rp, "FX4: ReshapingPreset round-trip");
+  }
+  for (auto bp : {BeautyPreset::Neutral, BeautyPreset::Natural, BeautyPreset::Studio,
+                  BeautyPreset::Glamour, BeautyPreset::SoftFocus, BeautyPreset::Custom}) {
+    check(parse_beauty_preset(to_string(bp)) == bp, "FX5: BeautyPreset round-trip");
+  }
+  for (auto bq : {BeautyQuality::Performance, BeautyQuality::Balanced, BeautyQuality::High}) {
+    check(parse_beauty_quality(to_string(bq)) == bq, "FX5: BeautyQuality round-trip");
+  }
+
+  // 2. FX4 Combined Deformation + Dense Jacobian Check
+  const FaceSample fs68 = make_synthetic_68_sample(
+      0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f, 99, 0.0f, false);
+  FaceTrackingFrame frame{};
+  frame.frame_id = 1;
+  frame.source_width = 1920;
+  frame.source_height = 1080;
+  frame.faces.resize(1);
+  frame.faces[0].sample = &fs68;
+  frame.faces[0].geometry = extract_face_geometry(fs68, TrackingAnchor::WeightedLandmarks);
+  frame.faces[0].semantic = extract_semantic_landmarks(fs68);
+  frame.faces[0].tracking_confidence = fs68.quality;
+  frame.faces[0].landmarks_valid = frame.faces[0].semantic.valid;
+  frame.faces[0].pose_valid = true;
+
+  FilterSettings s_fx4{};
+  s_fx4.fx_reshape_enabled = true;
+  s_fx4.fx_eye_size = 0.60f;
+  s_fx4.fx_eye_spacing = 0.50f;
+  s_fx4.fx_eye_vertical = 0.40f;
+  s_fx4.fx_eye_width = 0.40f;
+  s_fx4.fx_eye_height = 0.40f;
+  s_fx4.fx_eye_tilt = 0.50f;
+  s_fx4.fx_nose_size = -0.50f;
+  s_fx4.fx_face_width = -0.50f;
+  s_fx4.fx_jaw_width = -0.40f;
+  s_fx4.fx_chin_length = 0.50f;
+  s_fx4.fx_chin_width = -0.40f;
+  s_fx4.fx_lip_size = 0.60f;
+  s_fx4.fx_lip_thickness = 0.40f;
+  s_fx4.fx_mouth_width = -0.30f;
+  s_fx4.fx_cheekbone_width = 0.30f;
+
+  EffectStack stack;
+  const FrameTiming timing{16'666'667LL, 1.0f / 60.0f, 1, 1};
+  stack.update(frame, timing, s_fx4);
+  const auto rp4 = stack.reshape_params();
+  check(rp4.active && rp4.eyes_active && rp4.nose_active &&
+            rp4.face_width_active && rp4.mouth_active && rp4.chin_active,
+        "FX4: All FX1-FX4 deformation channels active simultaneously");
+
+  bool foldover = false;
+  const float eps = 1.0f;
+  for (int y = 380; y <= 840; y += 8) {
+    for (int x = 760; x <= 1160; x += 8) {
+      const Vec2 p{static_cast<float>(x), static_cast<float>(y)};
+      const Vec2 px1 = apply_inverse_reshape_px({p.x + eps, p.y}, rp4);
+      const Vec2 px0 = apply_inverse_reshape_px({p.x - eps, p.y}, rp4);
+      const Vec2 py1 = apply_inverse_reshape_px({p.x, p.y + eps}, rp4);
+      const Vec2 py0 = apply_inverse_reshape_px({p.x, p.y - eps}, rp4);
+      const float det = ((px1.x - px0.x) / (2.0f * eps)) * ((py1.y - py0.y) / (2.0f * eps)) -
+                        ((py1.x - py0.x) / (2.0f * eps)) * ((px1.y - px0.y) / (2.0f * eps));
+      if (!std::isfinite(det) || det <= 0.05f) {
+        foldover = true;
+      }
+    }
+  }
+  check(!foldover, "FX4: Combined FX1-FX4 Jacobian determinant > 0.05 everywhere (no foldover)");
+
+  // 3. FX5 Mask Geometry & Capability Scheduling
+  FilterSettings s_col{};
+  s_col.beauty_enabled = true;
+  s_col.beauty_skin_brightness = 0.25f;
+  stack.reset();
+  stack.update(frame, timing, s_col);
+  const auto& bp_col = stack.beauty_params();
+  check(bp_col.active && bp_col.color_active && !bp_col.smoothing_active && !bp_col.retouch_active,
+        "FX5: Color-only beauty skips smoothing ROI pass");
+  check(bp_col.masks.valid && bp_col.masks.roi.valid &&
+            bp_col.masks.roi.x + bp_col.masks.roi.width <= 1920 &&
+            bp_col.masks.roi.y + bp_col.masks.roi.height <= 1080,
+        "FX5: Face ROI is valid and clamped inside source bounds");
+  check(!bp_col.masks.teeth_region.active,
+        "FX5: Teeth whitening region stays inactive when mouth is closed");
+
+  // Open mouth activates teeth region
+  const FaceSample fs_open = make_synthetic_68_sample(
+      0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 1.0f, 0.0f, 0.0f, 100, 0.0f, false);
+  FaceTrackingFrame frame_open = frame;
+  frame_open.faces[0].sample = &fs_open;
+  frame_open.faces[0].semantic = extract_semantic_landmarks(fs_open);
+  FilterSettings s_all = s_col;
+  s_all.beauty_skin_smoothing = 0.50f;
+  s_all.beauty_teeth_whitening = 0.50f;
+  s_all.beauty_under_eye = 0.40f;
+  stack.update(frame_open, timing, s_all);
+  const auto& bp_open = stack.beauty_params();
+  check(bp_open.active && bp_open.smoothing_active && bp_open.color_active && bp_open.retouch_active,
+        "FX5: Full beauty enables smoothing + color + retouching");
+  check(bp_open.masks.teeth_region.active && bp_open.masks.right_under_eye.active &&
+            bp_open.masks.left_under_eye.active,
+        "FX5: Open mouth activates teeth mask and under-eye masks");
 }
 
 } // namespace
@@ -1292,6 +1406,7 @@ int main() {
   test_responsive_lock_vs_balanced_lock();
   test_stabilization_geometry_modes_and_benchmarks();
   test_fx0_to_fx3_infrastructure_and_math();
+  test_fx4_and_fx5_infrastructure_and_math();
 
   if (g_failures > 0) {
     std::cerr << "FAILED: " << g_failures << " check(s) failed.\n";

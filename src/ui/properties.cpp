@@ -85,6 +85,83 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
               std::string_view(prop_name) == "rotation_smoothing" ||
               std::string_view(prop_name) == "motion_responsiveness")) {
     obs_data_set_string(settings, "stabilization_preset", "custom");
+  } else if (prop_name && std::string_view(prop_name) == "fx_reshape_preset") {
+    const ReshapingPreset rp =
+        parse_reshaping_preset(obs_data_get_string(settings, "fx_reshape_preset"));
+    auto set_fx = [&](double eye, double ew, double eh, double es, double et,
+                      double nose, double nw, double nl,
+                      double face, double cheek, double jaw, double chin_l, double chin_w,
+                      double lip, double lip_t, double mw) {
+      obs_data_set_double(settings, "fx_eye_size", eye);
+      obs_data_set_double(settings, "fx_eye_width", ew);
+      obs_data_set_double(settings, "fx_eye_height", eh);
+      obs_data_set_double(settings, "fx_eye_spacing", es);
+      obs_data_set_double(settings, "fx_eye_vertical", 0.0);
+      obs_data_set_double(settings, "fx_eye_tilt", et);
+      obs_data_set_double(settings, "fx_nose_size", nose);
+      obs_data_set_double(settings, "fx_nose_width", nw);
+      obs_data_set_double(settings, "fx_nose_length", nl);
+      obs_data_set_double(settings, "fx_face_width", face);
+      obs_data_set_double(settings, "fx_cheek_width", cheek);
+      obs_data_set_double(settings, "fx_lower_face_width", 0.0);
+      obs_data_set_double(settings, "fx_jaw_width", jaw);
+      obs_data_set_double(settings, "fx_jaw_shape", 0.0);
+      obs_data_set_double(settings, "fx_chin_length", chin_l);
+      obs_data_set_double(settings, "fx_chin_width", chin_w);
+      obs_data_set_double(settings, "fx_lip_size", lip);
+      obs_data_set_double(settings, "fx_lip_thickness", lip_t);
+      obs_data_set_double(settings, "fx_mouth_width", mw);
+      obs_data_set_double(settings, "fx_cheekbone_width", 0.0);
+    };
+    if (rp == ReshapingPreset::Neutral) {
+      set_fx(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    } else if (rp == ReshapingPreset::Natural) {
+      set_fx(12, 0, 5, 0, 0, -8, -6, 0, -10, -5, -8, 0, 0, 6, 4, 0);
+    } else if (rp == ReshapingPreset::Subtle) {
+      set_fx(20, 5, 8, 0, 5, -14, -10, 0, -18, -10, -12, 5, -5, 10, 8, 0);
+    } else if (rp == ReshapingPreset::Enhanced) {
+      set_fx(35, 10, 15, 0, 10, -24, -18, -5, -32, -18, -22, 10, -12, 18, 14, 5);
+    } else if (rp == ReshapingPreset::Cartoon) {
+      set_fx(65, 15, 25, 10, 18, -40, -30, -10, -55, -30, -35, 18, -20, 28, 22, -10);
+    }
+  } else if (prop_name && std::string_view(prop_name) == "beauty_preset") {
+    const BeautyPreset bp =
+        parse_beauty_preset(obs_data_get_string(settings, "beauty_preset"));
+    auto set_bt = [&](double sm, double det, double blm, double br, double wm,
+                      double sat, double ev, double ue, double sh, double eb, double tw) {
+      obs_data_set_double(settings, "beauty_skin_smoothing", sm);
+      obs_data_set_double(settings, "beauty_detail_preservation", det);
+      obs_data_set_double(settings, "beauty_blemish_softening", blm);
+      obs_data_set_double(settings, "beauty_skin_brightness", br);
+      obs_data_set_double(settings, "beauty_skin_warmth", wm);
+      obs_data_set_double(settings, "beauty_skin_saturation", sat);
+      obs_data_set_double(settings, "beauty_tone_evenness", ev);
+      obs_data_set_double(settings, "beauty_under_eye", ue);
+      obs_data_set_double(settings, "beauty_shine_reduction", sh);
+      obs_data_set_double(settings, "beauty_eye_brightening", eb);
+      obs_data_set_double(settings, "beauty_teeth_whitening", tw);
+    };
+    if (bp == BeautyPreset::Neutral) {
+      set_bt(0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    } else if (bp == BeautyPreset::Natural) {
+      set_bt(25, 80, 15, 0, 0, 0, 10, 15, 10, 0, 0);
+    } else if (bp == BeautyPreset::Studio) {
+      set_bt(45, 70, 25, 5, 0, 0, 20, 30, 20, 5, 0);
+    } else if (bp == BeautyPreset::Glamour) {
+      set_bt(65, 50, 40, 10, 5, 5, 30, 45, 30, 10, 0);
+    } else if (bp == BeautyPreset::SoftFocus) {
+      set_bt(80, 25, 50, 0, 0, 0, 25, 30, 10, 0, 0);
+    }
+  } else if (prop_name && std::string_view(prop_name).starts_with("fx_") &&
+             std::string_view(prop_name) != "fx_reshape_enabled" &&
+             std::string_view(prop_name) != "fx_reshape_strength" &&
+             std::string_view(prop_name) != "fx_eye_independent") {
+    obs_data_set_string(settings, "fx_reshape_preset", "custom");
+  } else if (prop_name && std::string_view(prop_name).starts_with("beauty_") &&
+             std::string_view(prop_name) != "beauty_enabled" &&
+             std::string_view(prop_name) != "beauty_master_strength" &&
+             std::string_view(prop_name) != "beauty_quality") {
+    obs_data_set_string(settings, "beauty_preset", "custom");
   }
 
   const FilterSettings s = read_filter_settings(settings);
@@ -122,17 +199,48 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
   set_visible(props, "output_width", custom_out);
   set_visible(props, "output_height", custom_out);
 
+  set_visible(props, "fx_reshape_preset", s.fx_reshape_enabled);
+  set_visible(props, "fx_reset_reshape", s.fx_reshape_enabled);
   set_visible(props, "fx_reshape_strength", s.fx_reshape_enabled);
   set_visible(props, "fx_eye_size", s.fx_reshape_enabled && !s.fx_eye_independent);
   set_visible(props, "fx_eye_independent", s.fx_reshape_enabled);
   set_visible(props, "fx_eye_left_size", s.fx_reshape_enabled && s.fx_eye_independent);
   set_visible(props, "fx_eye_right_size", s.fx_reshape_enabled && s.fx_eye_independent);
+  set_visible(props, "fx_eye_spacing", s.fx_reshape_enabled);
+  set_visible(props, "fx_eye_vertical", s.fx_reshape_enabled);
+  set_visible(props, "fx_eye_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_eye_height", s.fx_reshape_enabled);
+  set_visible(props, "fx_eye_tilt", s.fx_reshape_enabled);
   set_visible(props, "fx_nose_size", s.fx_reshape_enabled);
   set_visible(props, "fx_nose_width", s.fx_reshape_enabled);
   set_visible(props, "fx_nose_length", s.fx_reshape_enabled);
   set_visible(props, "fx_face_width", s.fx_reshape_enabled);
   set_visible(props, "fx_cheek_width", s.fx_reshape_enabled);
   set_visible(props, "fx_lower_face_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_jaw_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_jaw_shape", s.fx_reshape_enabled);
+  set_visible(props, "fx_chin_length", s.fx_reshape_enabled);
+  set_visible(props, "fx_chin_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_lip_size", s.fx_reshape_enabled);
+  set_visible(props, "fx_lip_thickness", s.fx_reshape_enabled);
+  set_visible(props, "fx_mouth_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_cheekbone_width", s.fx_reshape_enabled);
+
+  set_visible(props, "beauty_preset", s.beauty_enabled);
+  set_visible(props, "beauty_reset", s.beauty_enabled);
+  set_visible(props, "beauty_master_strength", s.beauty_enabled);
+  set_visible(props, "beauty_quality", s.beauty_enabled);
+  set_visible(props, "beauty_skin_smoothing", s.beauty_enabled);
+  set_visible(props, "beauty_detail_preservation", s.beauty_enabled);
+  set_visible(props, "beauty_blemish_softening", s.beauty_enabled);
+  set_visible(props, "beauty_skin_brightness", s.beauty_enabled);
+  set_visible(props, "beauty_skin_warmth", s.beauty_enabled);
+  set_visible(props, "beauty_skin_saturation", s.beauty_enabled);
+  set_visible(props, "beauty_tone_evenness", s.beauty_enabled);
+  set_visible(props, "beauty_under_eye", s.beauty_enabled);
+  set_visible(props, "beauty_shine_reduction", s.beauty_enabled);
+  set_visible(props, "beauty_eye_brightening", s.beauty_enabled);
+  set_visible(props, "beauty_teeth_whitening", s.beauty_enabled);
 
   const bool return_action = (s.lost_face_action == LostFaceAction::ReturnToBaseline);
   set_visible(props, "lost_face_return_ms", return_action);
@@ -204,17 +312,47 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_string(settings, "stabilization_geometry", to_string(def.stabilization_geometry));
   obs_data_set_default_bool(settings, "temporal_optimization", def.temporal_optimization);
   obs_data_set_default_bool(settings, "fx_reshape_enabled", def.fx_reshape_enabled);
+  obs_data_set_default_string(settings, "fx_reshape_preset", to_string(def.fx_reshape_preset));
   obs_data_set_default_double(settings, "fx_reshape_strength", def.fx_reshape_strength * 100.0);
   obs_data_set_default_double(settings, "fx_eye_size", def.fx_eye_size * 100.0);
   obs_data_set_default_bool(settings, "fx_eye_independent", def.fx_eye_independent);
   obs_data_set_default_double(settings, "fx_eye_left_size", def.fx_eye_left_size * 100.0);
   obs_data_set_default_double(settings, "fx_eye_right_size", def.fx_eye_right_size * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_spacing", def.fx_eye_spacing * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_vertical", def.fx_eye_vertical * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_width", def.fx_eye_width * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_height", def.fx_eye_height * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_tilt", def.fx_eye_tilt * 100.0);
   obs_data_set_default_double(settings, "fx_nose_size", def.fx_nose_size * 100.0);
   obs_data_set_default_double(settings, "fx_nose_width", def.fx_nose_width * 100.0);
   obs_data_set_default_double(settings, "fx_nose_length", def.fx_nose_length * 100.0);
   obs_data_set_default_double(settings, "fx_face_width", def.fx_face_width * 100.0);
   obs_data_set_default_double(settings, "fx_cheek_width", def.fx_cheek_width * 100.0);
   obs_data_set_default_double(settings, "fx_lower_face_width", def.fx_lower_face_width * 100.0);
+  obs_data_set_default_double(settings, "fx_jaw_width", def.fx_jaw_width * 100.0);
+  obs_data_set_default_double(settings, "fx_jaw_shape", def.fx_jaw_shape * 100.0);
+  obs_data_set_default_double(settings, "fx_chin_length", def.fx_chin_length * 100.0);
+  obs_data_set_default_double(settings, "fx_chin_width", def.fx_chin_width * 100.0);
+  obs_data_set_default_double(settings, "fx_lip_size", def.fx_lip_size * 100.0);
+  obs_data_set_default_double(settings, "fx_lip_thickness", def.fx_lip_thickness * 100.0);
+  obs_data_set_default_double(settings, "fx_mouth_width", def.fx_mouth_width * 100.0);
+  obs_data_set_default_double(settings, "fx_cheekbone_width", def.fx_cheekbone_width * 100.0);
+
+  obs_data_set_default_bool(settings, "beauty_enabled", def.beauty_enabled);
+  obs_data_set_default_string(settings, "beauty_preset", to_string(def.beauty_preset));
+  obs_data_set_default_string(settings, "beauty_quality", to_string(def.beauty_quality));
+  obs_data_set_default_double(settings, "beauty_master_strength", def.beauty_master_strength * 100.0);
+  obs_data_set_default_double(settings, "beauty_skin_smoothing", def.beauty_skin_smoothing * 100.0);
+  obs_data_set_default_double(settings, "beauty_detail_preservation", def.beauty_detail_preservation * 100.0);
+  obs_data_set_default_double(settings, "beauty_blemish_softening", def.beauty_blemish_softening * 100.0);
+  obs_data_set_default_double(settings, "beauty_skin_brightness", def.beauty_skin_brightness * 100.0);
+  obs_data_set_default_double(settings, "beauty_skin_warmth", def.beauty_skin_warmth * 100.0);
+  obs_data_set_default_double(settings, "beauty_skin_saturation", def.beauty_skin_saturation * 100.0);
+  obs_data_set_default_double(settings, "beauty_tone_evenness", def.beauty_tone_evenness * 100.0);
+  obs_data_set_default_double(settings, "beauty_under_eye", def.beauty_under_eye * 100.0);
+  obs_data_set_default_double(settings, "beauty_shine_reduction", def.beauty_shine_reduction * 100.0);
+  obs_data_set_default_double(settings, "beauty_eye_brightening", def.beauty_eye_brightening * 100.0);
+  obs_data_set_default_double(settings, "beauty_teeth_whitening", def.beauty_teeth_whitening * 100.0);
   obs_data_set_default_int(settings, "lost_face_hold_ms", def.lost_face_hold_ms);
   obs_data_set_default_string(settings, "lost_face_action", to_string(def.lost_face_action));
   obs_data_set_default_int(settings, "lost_face_return_ms", def.lost_face_return_ms);
@@ -283,17 +421,47 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.stabilization_geometry = parse_stabilization_geometry(obs_data_get_string(settings, "stabilization_geometry"));
   s.temporal_optimization = obs_data_get_bool(settings, "temporal_optimization");
   s.fx_reshape_enabled = obs_data_get_bool(settings, "fx_reshape_enabled");
+  s.fx_reshape_preset = parse_reshaping_preset(obs_data_get_string(settings, "fx_reshape_preset"));
   s.fx_reshape_strength = static_cast<float>(obs_data_get_double(settings, "fx_reshape_strength") * 0.01);
   s.fx_eye_size = static_cast<float>(obs_data_get_double(settings, "fx_eye_size") * 0.01);
   s.fx_eye_independent = obs_data_get_bool(settings, "fx_eye_independent");
   s.fx_eye_left_size = static_cast<float>(obs_data_get_double(settings, "fx_eye_left_size") * 0.01);
   s.fx_eye_right_size = static_cast<float>(obs_data_get_double(settings, "fx_eye_right_size") * 0.01);
+  s.fx_eye_spacing = static_cast<float>(obs_data_get_double(settings, "fx_eye_spacing") * 0.01);
+  s.fx_eye_vertical = static_cast<float>(obs_data_get_double(settings, "fx_eye_vertical") * 0.01);
+  s.fx_eye_width = static_cast<float>(obs_data_get_double(settings, "fx_eye_width") * 0.01);
+  s.fx_eye_height = static_cast<float>(obs_data_get_double(settings, "fx_eye_height") * 0.01);
+  s.fx_eye_tilt = static_cast<float>(obs_data_get_double(settings, "fx_eye_tilt") * 0.01);
   s.fx_nose_size = static_cast<float>(obs_data_get_double(settings, "fx_nose_size") * 0.01);
   s.fx_nose_width = static_cast<float>(obs_data_get_double(settings, "fx_nose_width") * 0.01);
   s.fx_nose_length = static_cast<float>(obs_data_get_double(settings, "fx_nose_length") * 0.01);
   s.fx_face_width = static_cast<float>(obs_data_get_double(settings, "fx_face_width") * 0.01);
   s.fx_cheek_width = static_cast<float>(obs_data_get_double(settings, "fx_cheek_width") * 0.01);
   s.fx_lower_face_width = static_cast<float>(obs_data_get_double(settings, "fx_lower_face_width") * 0.01);
+  s.fx_jaw_width = static_cast<float>(obs_data_get_double(settings, "fx_jaw_width") * 0.01);
+  s.fx_jaw_shape = static_cast<float>(obs_data_get_double(settings, "fx_jaw_shape") * 0.01);
+  s.fx_chin_length = static_cast<float>(obs_data_get_double(settings, "fx_chin_length") * 0.01);
+  s.fx_chin_width = static_cast<float>(obs_data_get_double(settings, "fx_chin_width") * 0.01);
+  s.fx_lip_size = static_cast<float>(obs_data_get_double(settings, "fx_lip_size") * 0.01);
+  s.fx_lip_thickness = static_cast<float>(obs_data_get_double(settings, "fx_lip_thickness") * 0.01);
+  s.fx_mouth_width = static_cast<float>(obs_data_get_double(settings, "fx_mouth_width") * 0.01);
+  s.fx_cheekbone_width = static_cast<float>(obs_data_get_double(settings, "fx_cheekbone_width") * 0.01);
+
+  s.beauty_enabled = obs_data_get_bool(settings, "beauty_enabled");
+  s.beauty_preset = parse_beauty_preset(obs_data_get_string(settings, "beauty_preset"));
+  s.beauty_quality = parse_beauty_quality(obs_data_get_string(settings, "beauty_quality"));
+  s.beauty_master_strength = static_cast<float>(obs_data_get_double(settings, "beauty_master_strength") * 0.01);
+  s.beauty_skin_smoothing = static_cast<float>(obs_data_get_double(settings, "beauty_skin_smoothing") * 0.01);
+  s.beauty_detail_preservation = static_cast<float>(obs_data_get_double(settings, "beauty_detail_preservation") * 0.01);
+  s.beauty_blemish_softening = static_cast<float>(obs_data_get_double(settings, "beauty_blemish_softening") * 0.01);
+  s.beauty_skin_brightness = static_cast<float>(obs_data_get_double(settings, "beauty_skin_brightness") * 0.01);
+  s.beauty_skin_warmth = static_cast<float>(obs_data_get_double(settings, "beauty_skin_warmth") * 0.01);
+  s.beauty_skin_saturation = static_cast<float>(obs_data_get_double(settings, "beauty_skin_saturation") * 0.01);
+  s.beauty_tone_evenness = static_cast<float>(obs_data_get_double(settings, "beauty_tone_evenness") * 0.01);
+  s.beauty_under_eye = static_cast<float>(obs_data_get_double(settings, "beauty_under_eye") * 0.01);
+  s.beauty_shine_reduction = static_cast<float>(obs_data_get_double(settings, "beauty_shine_reduction") * 0.01);
+  s.beauty_eye_brightening = static_cast<float>(obs_data_get_double(settings, "beauty_eye_brightening") * 0.01);
+  s.beauty_teeth_whitening = static_cast<float>(obs_data_get_double(settings, "beauty_teeth_whitening") * 0.01);
   s.lost_face_hold_ms = static_cast<int>(obs_data_get_int(settings, "lost_face_hold_ms"));
   s.lost_face_action = parse_lost_face_action(obs_data_get_string(settings, "lost_face_action"));
   s.lost_face_return_ms = static_cast<int>(obs_data_get_int(settings, "lost_face_return_ms"));
@@ -314,7 +482,7 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   return s;
 }
 
-obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
+obs_properties_t* create_filter_properties(const RuntimeStatus& status, obs_source_t* source) {
   obs_properties_t* props = obs_properties_create();
 
   // 1. Backend Status
@@ -489,49 +657,140 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
                            text("FaceLock.Group.Framing", "Framing & Output"),
                            OBS_GROUP_NORMAL, frame_grp);
 
-  // 3b. Facial Reshaping (FX1 - FX3)
+  // 3b. Facial Reshaping (FX1 - FX4)
   obs_properties_t* fx_grp = obs_properties_create();
   obs_property_t* p_fx_en = obs_properties_add_bool(
       fx_grp, "fx_reshape_enabled", text("FaceLock.FxReshapeEnabled", "Enable Facial Reshaping"));
   obs_property_set_modified_callback(p_fx_en, on_property_modified);
 
+  obs_property_t* p_fx_pre = obs_properties_add_list(
+      fx_grp, "fx_reshape_preset", text("FaceLock.FxReshapePreset", "Reshaping Preset"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_fx_pre, "FaceLock.FxReshapePreset.Neutral", "Neutral (0%)", "neutral");
+  add_string_list_item(p_fx_pre, "FaceLock.FxReshapePreset.Natural", "Natural", "natural");
+  add_string_list_item(p_fx_pre, "FaceLock.FxReshapePreset.Subtle", "Subtle", "subtle");
+  add_string_list_item(p_fx_pre, "FaceLock.FxReshapePreset.Enhanced", "Enhanced", "enhanced");
+  add_string_list_item(p_fx_pre, "FaceLock.FxReshapePreset.Cartoon", "Cartoon", "cartoon");
+  add_string_list_item(p_fx_pre, "FaceLock.FxReshapePreset.Custom", "Custom", "custom");
+  obs_property_set_modified_callback(p_fx_pre, on_property_modified);
+
   obs_properties_add_float_slider(fx_grp, "fx_reshape_strength",
                                   text("FaceLock.FxReshapeStrength", "Master Reshaping Strength (%)"),
                                   0.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_eye_size",
-                                  text("FaceLock.FxEyeSize", "Eye Size (%)"),
-                                  -100.0, 100.0, 1.0);
+
+  auto add_fx_slider = [&](const char* key, const char* lkey, const char* fb) {
+    obs_property_t* sp = obs_properties_add_float_slider(fx_grp, key, text(lkey, fb), -100.0, 100.0, 1.0);
+    obs_property_set_modified_callback(sp, on_property_modified);
+  };
+  add_fx_slider("fx_eye_size", "FaceLock.FxEyeSize", "Eye Size (%)");
   obs_property_t* p_eye_ind = obs_properties_add_bool(
       fx_grp, "fx_eye_independent", text("FaceLock.FxEyeIndependent", "Independent Eye Adjustment"));
   obs_property_set_modified_callback(p_eye_ind, on_property_modified);
+  add_fx_slider("fx_eye_left_size", "FaceLock.FxEyeLeftSize", "Left Eye Size (%)");
+  add_fx_slider("fx_eye_right_size", "FaceLock.FxEyeRightSize", "Right Eye Size (%)");
+  add_fx_slider("fx_eye_spacing", "FaceLock.FxEyeSpacing", "Eye Spacing (%)");
+  add_fx_slider("fx_eye_vertical", "FaceLock.FxEyeVertical", "Eye Vertical Position (%)");
+  add_fx_slider("fx_eye_width", "FaceLock.FxEyeWidth", "Eye Width (%)");
+  add_fx_slider("fx_eye_height", "FaceLock.FxEyeHeight", "Eye Height (%)");
+  add_fx_slider("fx_eye_tilt", "FaceLock.FxEyeTilt", "Eye Tilt (%)");
+  add_fx_slider("fx_nose_size", "FaceLock.FxNoseSize", "Nose Size (%)");
+  add_fx_slider("fx_nose_width", "FaceLock.FxNoseWidth", "Nose Width (%)");
+  add_fx_slider("fx_nose_length", "FaceLock.FxNoseLength", "Nose Length (%)");
+  add_fx_slider("fx_face_width", "FaceLock.FxFaceWidth", "Face Width (%)");
+  add_fx_slider("fx_cheek_width", "FaceLock.FxCheekWidth", "Cheek Width (%)");
+  add_fx_slider("fx_cheekbone_width", "FaceLock.FxCheekboneWidth", "Cheekbone Width (%)");
+  add_fx_slider("fx_lower_face_width", "FaceLock.FxLowerFaceWidth", "Lower Face Width (%)");
+  add_fx_slider("fx_jaw_width", "FaceLock.FxJawWidth", "Jaw Width (%)");
+  add_fx_slider("fx_jaw_shape", "FaceLock.FxJawShape", "Jaw Shape (%)");
+  add_fx_slider("fx_chin_length", "FaceLock.FxChinLength", "Chin Length (%)");
+  add_fx_slider("fx_chin_width", "FaceLock.FxChinWidth", "Chin Width (%)");
+  add_fx_slider("fx_lip_size", "FaceLock.FxLipSize", "Lip Size (%)");
+  add_fx_slider("fx_lip_thickness", "FaceLock.FxLipThickness", "Lip Thickness (%)");
+  add_fx_slider("fx_mouth_width", "FaceLock.FxMouthWidth", "Mouth Width (%)");
 
-  obs_properties_add_float_slider(fx_grp, "fx_eye_left_size",
-                                  text("FaceLock.FxEyeLeftSize", "Left Eye Size (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_eye_right_size",
-                                  text("FaceLock.FxEyeRightSize", "Right Eye Size (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_nose_size",
-                                  text("FaceLock.FxNoseSize", "Nose Size (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_nose_width",
-                                  text("FaceLock.FxNoseWidth", "Nose Width (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_nose_length",
-                                  text("FaceLock.FxNoseLength", "Nose Length (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_face_width",
-                                  text("FaceLock.FxFaceWidth", "Face Width (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_cheek_width",
-                                  text("FaceLock.FxCheekWidth", "Cheek Width (%)"),
-                                  -100.0, 100.0, 1.0);
-  obs_properties_add_float_slider(fx_grp, "fx_lower_face_width",
-                                  text("FaceLock.FxLowerFaceWidth", "Lower Face Width (%)"),
-                                  -100.0, 100.0, 1.0);
+  obs_properties_add_button2(
+      fx_grp, "fx_reset_reshape", text("FaceLock.FxResetReshape", "Reset Facial Reshaping"),
+      [](obs_properties_t* pr, obs_property_t*, void* data) -> bool {
+        auto* src = static_cast<obs_source_t*>(data);
+        if (!src) return false;
+        obs_data_t* st = obs_source_get_settings(src);
+        if (!st) return false;
+        obs_data_set_string(st, "fx_reshape_preset", "neutral");
+        if (obs_property_t* pp = obs_properties_get(pr, "fx_reshape_preset")) {
+          on_property_modified(pr, pp, st);
+        }
+        obs_source_update(src, st);
+        obs_data_release(st);
+        return true;
+      },
+      source);
   obs_properties_add_group(props, "group_facial_reshaping",
                            text("FaceLock.Group.FacialReshaping", "Facial Reshaping"),
                            OBS_GROUP_NORMAL, fx_grp);
+
+  // 3c. Beauty & Retouching (FX5)
+  obs_properties_t* bt_grp = obs_properties_create();
+  obs_property_t* p_bt_en = obs_properties_add_bool(
+      bt_grp, "beauty_enabled", text("FaceLock.BeautyEnabled", "Enable Beauty"));
+  obs_property_set_modified_callback(p_bt_en, on_property_modified);
+
+  obs_property_t* p_bt_pre = obs_properties_add_list(
+      bt_grp, "beauty_preset", text("FaceLock.BeautyPreset", "Beauty Preset"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_bt_pre, "FaceLock.BeautyPreset.Neutral", "Neutral", "neutral");
+  add_string_list_item(p_bt_pre, "FaceLock.BeautyPreset.Natural", "Natural", "natural");
+  add_string_list_item(p_bt_pre, "FaceLock.BeautyPreset.Studio", "Studio", "studio");
+  add_string_list_item(p_bt_pre, "FaceLock.BeautyPreset.Glamour", "Glamour", "glamour");
+  add_string_list_item(p_bt_pre, "FaceLock.BeautyPreset.SoftFocus", "Soft Focus", "soft_focus");
+  add_string_list_item(p_bt_pre, "FaceLock.BeautyPreset.Custom", "Custom", "custom");
+  obs_property_set_modified_callback(p_bt_pre, on_property_modified);
+
+  obs_property_t* p_bt_qual = obs_properties_add_list(
+      bt_grp, "beauty_quality", text("FaceLock.BeautyQuality", "Processing Quality"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_bt_qual, "FaceLock.BeautyQuality.Performance", "Performance", "performance");
+  add_string_list_item(p_bt_qual, "FaceLock.BeautyQuality.Balanced", "Balanced", "balanced");
+  add_string_list_item(p_bt_qual, "FaceLock.BeautyQuality.High", "High", "high");
+
+  obs_properties_add_float_slider(bt_grp, "beauty_master_strength",
+                                  text("FaceLock.BeautyMasterStrength", "Master Beauty Strength (%)"),
+                                  0.0, 100.0, 1.0);
+
+  auto add_bt_slider = [&](const char* key, const char* lkey, const char* fb, double mn, double mx) {
+    obs_property_t* sp = obs_properties_add_float_slider(bt_grp, key, text(lkey, fb), mn, mx, 1.0);
+    obs_property_set_modified_callback(sp, on_property_modified);
+  };
+  add_bt_slider("beauty_skin_smoothing", "FaceLock.BeautySkinSmoothing", "Skin Smoothing (%)", 0.0, 100.0);
+  add_bt_slider("beauty_detail_preservation", "FaceLock.BeautyDetailPreservation", "Detail Preservation (%)", 0.0, 100.0);
+  add_bt_slider("beauty_blemish_softening", "FaceLock.BeautyBlemishSoftening", "Blemish / Texture Softening (%)", 0.0, 100.0);
+  add_bt_slider("beauty_skin_brightness", "FaceLock.BeautySkinBrightness", "Skin Brightness (%)", -100.0, 100.0);
+  add_bt_slider("beauty_skin_warmth", "FaceLock.BeautySkinWarmth", "Skin Warmth (%)", -100.0, 100.0);
+  add_bt_slider("beauty_skin_saturation", "FaceLock.BeautySkinSaturation", "Skin Saturation (%)", -100.0, 100.0);
+  add_bt_slider("beauty_tone_evenness", "FaceLock.BeautyToneEvenness", "Tone Evenness (%)", 0.0, 100.0);
+  add_bt_slider("beauty_under_eye", "FaceLock.BeautyUnderEye", "Under-Eye Correction (%)", 0.0, 100.0);
+  add_bt_slider("beauty_shine_reduction", "FaceLock.BeautyShineReduction", "Highlight Softening / Shine (%)", 0.0, 100.0);
+  add_bt_slider("beauty_eye_brightening", "FaceLock.BeautyEyeBrightening", "Eye Brightening (%)", 0.0, 100.0);
+  add_bt_slider("beauty_teeth_whitening", "FaceLock.BeautyTeethWhitening", "Teeth Whitening (%)", 0.0, 100.0);
+
+  obs_properties_add_button2(
+      bt_grp, "beauty_reset", text("FaceLock.BeautyReset", "Reset Beauty Settings"),
+      [](obs_properties_t* pr, obs_property_t*, void* data) -> bool {
+        auto* src = static_cast<obs_source_t*>(data);
+        if (!src) return false;
+        obs_data_t* st = obs_source_get_settings(src);
+        if (!st) return false;
+        obs_data_set_string(st, "beauty_preset", "neutral");
+        if (obs_property_t* pp = obs_properties_get(pr, "beauty_preset")) {
+          on_property_modified(pr, pp, st);
+        }
+        obs_source_update(src, st);
+        obs_data_release(st);
+        return true;
+      },
+      source);
+  obs_properties_add_group(props, "group_beauty",
+                           text("FaceLock.Group.Beauty", "Beauty & Retouching"),
+                           OBS_GROUP_NORMAL, bt_grp);
 
   // 4. Tracking Quality & Lost Face
   obs_properties_t* qual_grp = obs_properties_create();
@@ -634,6 +893,8 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
                        "Face Box & Landmark Overlay (Unstabilized)", "landmark_overlay");
   add_string_list_item(p_diag, "FaceLock.DiagnosticMode.AnchorOverlay",
                        "Anchor & Target Overlay (Unstabilized)", "anchor_overlay");
+  add_string_list_item(p_diag, "FaceLock.DiagnosticMode.BeautyMaskPreview",
+                       "Beauty Mask Preview (Skin=Green, Under-Eye=Cyan, Excl=Red)", "beauty_mask_preview");
   obs_properties_add_bool(diag_grp, "debug_overlay",
                           text("FaceLock.DebugOverlay", "Show Debug Overlay"));
   obs_properties_add_bool(diag_grp, "performance_logging",

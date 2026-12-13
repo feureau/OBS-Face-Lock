@@ -14,6 +14,7 @@ struct RuntimeStatus {
 
 void populate_filter_defaults(obs_data_t* settings);
 FilterSettings read_filter_settings(obs_data_t* settings);
-obs_properties_t* create_filter_properties(const RuntimeStatus& status);
+obs_properties_t* create_filter_properties(const RuntimeStatus& status,
+                                         obs_source_t* source = nullptr);
 
 } // namespace face_lock

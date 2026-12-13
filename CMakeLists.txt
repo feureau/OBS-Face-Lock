@@ -51,6 +51,12 @@ add_library(obs_face_lock_core STATIC
   src/effects/deformation/nose-deformation.cpp
   src/effects/deformation/face-width-deformation.hpp
   src/effects/deformation/face-width-deformation.cpp
+  src/effects/deformation/mouth-deformation.hpp
+  src/effects/deformation/mouth-deformation.cpp
+  src/effects/masking/face-mask-geometry.hpp
+  src/effects/masking/face-mask-geometry.cpp
+  src/effects/beauty/beauty-effect.hpp
+  src/effects/beauty/beauty-effect.cpp
 )
 
 target_compile_features(obs_face_lock_core PUBLIC cxx_std_20)

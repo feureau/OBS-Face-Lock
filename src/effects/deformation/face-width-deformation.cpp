@@ -9,9 +9,9 @@
 namespace face_lock {
 namespace {
 
-// Strict foldover-free displacement cap: for bump (1 - r^2)^2, max |d/dr| is ~1.09/rx,
-// so |disp| <= 0.16 * rx guarantees Jacobian determinant > 0 everywhere.
-constexpr float kMaxDisplacementFrac = 0.16f;
+constexpr float kMaxDisplacementFrac = 0.15f; // Strict foldover-free cap
+constexpr float kMaxChinLogGainX = 0.34f;
+constexpr float kMaxChinShiftFrac = 0.14f;
 constexpr float kPi = std::numbers::pi_v<float>;
 
 float lpf_alpha(float cutoff_hz, float dt_sec) {
@@ -20,22 +20,27 @@ float lpf_alpha(float cutoff_hz, float dt_sec) {
   return std::clamp(dt_sec / (dt_sec + tau), 0.0f, 1.0f);
 }
 
-bool is_face_width_enabled(const FilterSettings& s) {
+bool is_contour_enabled(const FilterSettings& s) {
   if (!s.fx_reshape_enabled || s.fx_reshape_strength <= 0.001f) return false;
   return std::abs(s.fx_face_width) > 0.001f ||
          std::abs(s.fx_cheek_width) > 0.001f ||
-         std::abs(s.fx_lower_face_width) > 0.001f;
+         std::abs(s.fx_lower_face_width) > 0.001f ||
+         std::abs(s.fx_jaw_width) > 0.001f ||
+         std::abs(s.fx_jaw_shape) > 0.001f ||
+         std::abs(s.fx_cheekbone_width) > 0.001f ||
+         std::abs(s.fx_chin_length) > 0.001f ||
+         std::abs(s.fx_chin_width) > 0.001f;
 }
 
 } // namespace
 
 EffectDescriptor FaceWidthDeformationEffect::describe() const {
-  return {"fx3.face_width_deformation", "Face Slimming & Widening"};
+  return {"fx3.face_width_deformation", "Face, Jaw, Cheekbone & Chin Reshaping"};
 }
 
 TrackingRequirements FaceWidthDeformationEffect::requirements(const FilterSettings& settings) const {
   TrackingRequirements req{};
-  if (is_face_width_enabled(settings)) {
+  if (is_contour_enabled(settings)) {
     req.need_landmarks = true;
     req.need_pose = true;
   }
@@ -47,13 +52,17 @@ void FaceWidthDeformationEffect::reset() {
   smooth_face_w_ = 0.0f;
   smooth_strength_.fill(0.0f);
   zones_.fill(ContourWarpZone{});
+  smooth_chin_gx_ = 0.0f;
+  smooth_chin_sy_ = 0.0f;
+  chin_ = {};
 }
 
 void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
                                         const FrameTiming& timing,
                                         const FilterSettings& settings) {
-  if (!is_face_width_enabled(settings)) {
+  if (!is_contour_enabled(settings)) {
     for (auto& z : zones_) z.active = false;
+    chin_.active = false;
     return;
   }
 
@@ -66,25 +75,29 @@ void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
       zones_[i].inv_disp_px.y *= (1.0f - fade_a);
       zones_[i].active = (std::hypot(zones_[i].inv_disp_px.x, zones_[i].inv_disp_px.y) > 0.1f);
     }
+    smooth_chin_gx_ *= (1.0f - fade_a);
+    smooth_chin_sy_ *= (1.0f - fade_a);
+    chin_.log_gain_x = smooth_chin_gx_;
+    chin_.inv_shift_px = {chin_.v_axis.x * smooth_chin_sy_, chin_.v_axis.y * smooth_chin_sy_};
+    chin_.active = (std::abs(smooth_chin_gx_) > 0.002f || std::abs(smooth_chin_sy_) > 0.1f);
     return;
   }
 
   const SemanticContour& contour = face->semantic.contour;
   const SemanticNose& nose = face->semantic.nose;
 
-  // Facial vertical axis (nose bridge top -> subnasale) and lateral axis (subject right -> left)
   float vx = nose.subnasale.x - nose.bridge_top.x;
   float vy = nose.subnasale.y - nose.bridge_top.y;
   const float vlen = std::hypot(vx, vy);
   if (vlen <= 2.0f) {
     for (auto& z : zones_) z.active = false;
+    chin_.active = false;
     return;
   }
   vx /= vlen;
   vy /= vlen;
   const Vec2 v_axis{vx, vy};
   Vec2 u_axis{vy, -vx};
-  // Ensure u_axis points from subject-right contour (0) toward subject-left contour (16)
   const float lr_dot = (contour.points[16].x - contour.points[0].x) * u_axis.x +
                        (contour.points[16].y - contour.points[0].y) * u_axis.y;
   if (lr_dot < 0.0f) {
@@ -96,21 +109,27 @@ void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
                                       contour.points[14].y - contour.points[2].y);
   if (raw_face_w <= 8.0f) {
     for (auto& z : zones_) z.active = false;
+    chin_.active = false;
     return;
   }
 
   const float yaw_deg = face->geometry.yaw_rad * (180.0f / kPi);
   const float abs_yaw_deg = std::abs(yaw_deg);
 
-  // Speech attenuation on lower jaw to reduce contour oscillation while talking
   float speech_atten = 1.0f;
   if (face->semantic.mouth.valid) {
     const float mar = face->semantic.mouth.openness_ratio;
     speech_atten = 1.0f - 0.35f * std::clamp((mar - 0.14f) / 0.22f, 0.0f, 1.0f);
   }
 
-  const float cheek_req = std::clamp(settings.fx_face_width + settings.fx_cheek_width, -1.25f, 1.25f);
-  const float jaw_req = std::clamp(settings.fx_face_width + settings.fx_lower_face_width, -1.25f, 1.25f);
+  // Cheekbone width affects upper/mid cheeks; jaw_width & jaw_shape modulate lower contour
+  const float cheek_req = std::clamp(
+      settings.fx_face_width + settings.fx_cheek_width + 0.65f * settings.fx_cheekbone_width,
+      -1.25f, 1.25f);
+  const float jaw_req = std::clamp(
+      settings.fx_face_width + settings.fx_lower_face_width +
+          0.75f * settings.fx_jaw_width + 0.45f * settings.fx_jaw_shape,
+      -1.25f, 1.25f);
 
   const std::array<Vec2, 4> centers = {
       contour.right_cheek_center,
@@ -124,8 +143,6 @@ void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
       jaw_req * speech_atten,
       jaw_req * speech_atten,
   };
-  // Outward lateral sign: right side moves -u_axis when widening, left side moves +u_axis when widening.
-  // Inverse sampling adds -disp_outward, so slimming (req < 0) samples outward (+away from face center).
   const std::array<float, 4> outward_sign = {-1.0f, 1.0f, -1.0f, 1.0f};
   const std::array<bool, 4> is_left_side = {false, true, false, true};
 
@@ -139,8 +156,6 @@ void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
   const float a_str = lpf_alpha(10.0f, timing.dt_sec);
 
   for (size_t i = 0; i < 4; ++i) {
-    // Tight lateral radius (0.24 * face_w) preserves background straight lines and central features;
-    // cheek/jaw vertical radii span their contour segments smoothly.
     const float rx = std::max((i < 2 ? 0.25f : 0.23f) * smooth_face_w_, 10.0f);
     const float ry = std::max((i < 2 ? 0.34f : 0.32f) * smooth_face_w_, 12.0f);
 
@@ -163,8 +178,6 @@ void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
       smooth_strength_[i] += a_str * (target_s - smooth_strength_[i]);
     }
 
-    // Forward displacement of contour pixel is (outward_sign * smooth_strength * kMaxDisplacementFrac * rx) * u_axis.
-    // Inverse texture sampling coordinate adds the negative of forward displacement.
     const float inv_mag = -outward_sign[i] * smooth_strength_[i] * (kMaxDisplacementFrac * rx);
     zones_[i].center_px = centers[i];
     zones_[i].u_axis = u_axis;
@@ -175,6 +188,35 @@ void FaceWidthDeformationEffect::update(const FaceTrackingFrame& tracking,
     zones_[i].confidence = contour.confidence;
     zones_[i].active = (std::abs(inv_mag) > 0.1f);
   }
+
+  // Chin Length & Width (FX4.1)
+  const float chin_rx = std::max(0.28f * smooth_face_w_, 10.0f);
+  const float chin_ry = std::max(0.22f * smooth_face_w_, 8.0f);
+  const float chin_yaw_vis = 1.0f - 0.55f * std::clamp((abs_yaw_deg - 35.0f) / 35.0f, 0.0f, 1.0f);
+  const float chin_eff = settings.fx_reshape_strength * chin_yaw_vis * conf_scale * speech_atten;
+  const float target_chin_gx = std::clamp(settings.fx_chin_width, -1.0f, 1.0f) * chin_eff * kMaxChinLogGainX;
+  // +fx_chin_length lengthens chin downward (+v_axis), so inverse samples upward (-v_axis)
+  const float target_chin_sy = -std::clamp(settings.fx_chin_length, -1.0f, 1.0f) *
+                               chin_eff * (kMaxChinShiftFrac * chin_ry);
+  if (!initialized_) {
+    smooth_chin_gx_ = target_chin_gx;
+    smooth_chin_sy_ = target_chin_sy;
+  } else {
+    smooth_chin_gx_ += a_str * (target_chin_gx - smooth_chin_gx_);
+    smooth_chin_sy_ += a_str * (target_chin_sy - smooth_chin_sy_);
+  }
+
+  chin_.center_px = {contour.chin.x - v_axis.x * (0.06f * smooth_face_w_),
+                     contour.chin.y - v_axis.y * (0.06f * smooth_face_w_)};
+  chin_.u_axis = u_axis;
+  chin_.v_axis = v_axis;
+  chin_.radius_x = chin_rx;
+  chin_.radius_y = chin_ry;
+  chin_.log_gain_x = smooth_chin_gx_;
+  chin_.inv_shift_px = {v_axis.x * smooth_chin_sy_, v_axis.y * smooth_chin_sy_};
+  chin_.confidence = contour.confidence;
+  chin_.active = (std::abs(smooth_chin_gx_) > 0.002f || std::abs(smooth_chin_sy_) > 0.1f);
+
   initialized_ = true;
 }
 
@@ -186,6 +228,11 @@ void FaceWidthDeformationEffect::contribute_reshape(ReshapeShaderParams& out_par
       out_params.active = true;
       break;
     }
+  }
+  out_params.chin = chin_;
+  if (chin_.active) {
+    out_params.chin_active = true;
+    out_params.active = true;
   }
 }
 

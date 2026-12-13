@@ -19,7 +19,11 @@ class EyeDeformationEffect final : public IFaceEffect {
     bool initialized = false;
     float smooth_rx = 0.0f;
     float smooth_ry = 0.0f;
-    float smooth_conf_gain = 0.0f;
+    float smooth_gx = 0.0f;
+    float smooth_gy = 0.0f;
+    float smooth_sx = 0.0f;
+    float smooth_sy = 0.0f;
+    float smooth_tilt = 0.0f;
     EyeWarpParams params{};
   };
 

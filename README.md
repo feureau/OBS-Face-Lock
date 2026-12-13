@@ -69,10 +69,15 @@ Screenshot and video comparison captures are tracked in the [Documentation Media
 - **Independent Stabilization Locks:** Toggle **Position Lock**, **Scale Lock**, and **Rotation Lock** (in-plane head roll) independently, with confidence-based hold when scale or roll becomes unreliable at extreme angles.
 - **Motion Filtering & Presets:** `Hard Lock` (default, 0% smoothing), `Responsive Lock` (low-lag One Euro + confidence-gated adaptive motion boost), `Balanced Lock`, `Stable Lock`, `Smooth Follow`, and `Custom`, plus standalone **Low-Pass Filter**, **One Euro Filter**, and **Diagnostic Fixed 0.1 Hz** modes.
 - **Framing & Mirroring:** Manual zoom (`1.00×–4.00×`), independent Target X/Y (`0–100%`), output-space **Mirror horizontally**, output resolution presets (`Source`, `1080p`, `1440p`, `4K`, `Vertical`, `Custom`), and exact 3-mode edge handling (`Transparent borders`, `Black borders`, `Clamp to source`).
-- **Real-Time Facial Reshaping (FX0–FX3):** Single-pass GPU facial deformation sharing the existing Maxine landmark pass (zero extra AI inference, zero extra GPU pass when disabled):
-  - **Eye Enlargement & Reduction (FX1):** Shared **Eye Size** or independent **Left / Right Eye Size** (`-100%` to `+100%`), blink-resistant corner-weighted tracking, and pose-aware occlusion attenuation.
+- **Real-Time Facial Reshaping (FX0–FX4):** Single-pass GPU facial deformation sharing the existing Maxine landmark pass (zero extra AI inference, zero extra GPU pass when disabled), with independent **Reshaping Presets** (`Neutral`, `Natural`, `Subtle`, `Enhanced`, `Cartoon`, `Custom`) and **Reset Facial Reshaping**:
+  - **Eye Enlargement, Positioning & Shape (FX1, FX4.3):** Shared **Eye Size** or independent **Left / Right Eye Size**, plus **Eye Spacing**, **Eye Vertical Position**, **Eye Width**, **Eye Height**, and **Eye Tilt** (`-100%` to `+100%`).
   - **Nose Reshaping (FX2):** Oriented anisotropic **Nose Size**, **Nose Width**, and **Nose Length** (`-100%` to `+100%`).
-  - **Face Slimming & Widening (FX3):** Constrained bilateral contour warping (**Face Width**, **Cheek Width**, **Lower Face Width**) that preserves background lines and works with or without stabilization.
+  - **Face, Jaw, Cheekbone & Chin (FX3, FX4.1, FX4.4):** **Face Width**, **Cheek Width**, **Cheekbone Width**, **Lower Face Width**, **Jaw Width**, **Jaw Shape**, **Chin Length**, and **Chin Width**.
+  - **Lips & Mouth (FX4.2):** **Lip Size**, **Lip Thickness**, and **Mouth Width** with mouth-opening attenuation during speech.
+- **Beauty & Retouching (FX5):** GPU-accelerated ROI multiscale edge-preserving skin smoothing & localized retouching with independent **Beauty Presets** (`Neutral`, `Natural`, `Studio`, `Glamour`, `Soft Focus`, `Custom`) and **Processing Quality** (`Performance` `256×256`, `Balanced` `384×384`, `High` `512×512`):
+  - **Skin Texture:** **Skin Smoothing**, **Detail Preservation**, **Blemish / Texture Softening**, and **Tone Evenness**.
+  - **Skin Tone & Lighting:** **Skin Brightness**, **Skin Warmth**, **Skin Saturation**, and **Highlight Softening / Shine Reduction**.
+  - **Localized Retouching:** **Under-Eye Correction**, **Eye Brightening**, and open-mouth **Teeth Whitening**, plus **Beauty Mask Preview** diagnostic mode.
 - **Diagnostics:** Optional GPU debug overlay (bbox, landmarks, anchor & target crosshairs), rate-limited OBS `[diag]` logging, 7 diagnostic isolation modes, and optional CSV telemetry export (`%TEMP%\obs-face-lock-diag.csv`).
 
 > [!IMPORTANT]
@@ -428,8 +433,8 @@ ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure -V
 
 ### Roadmap
 - **Gates G0–G2 (Complete):** Scaffold, pure core, OBS D3D11/CUDA interop, sRGB color-space fix, pose-aware 3D geometry, 3-channel One Euro / Low-Pass smoothing, `Responsive Lock` preset, horizontal mirroring, diagnostics, and automated GPU tests.
-- **Gates FX0–FX3 (Complete):** Shared `FaceTrackingFrame` & semantic 68/126-pt landmark mapping (`FX0`), Eye Enlargement/Reduction (`FX1`), Nose Reshaping (`FX2`), and Face Slimming/Widening (`FX3`) in a single GPU pass. See [docs/facial-effects-architecture.md](docs/facial-effects-architecture.md), [docs/facial-effects-guide.md](docs/facial-effects-guide.md), and [docs/sdk-capabilities.md](docs/sdk-capabilities.md).
-- **FX4–FX12 (Planned):** Advanced reshaping (`FX4`), beauty/skin smoothing (`FX5`), 2D stickers/accessories (`FX6`), expression triggers (`FX7`), 3D GLB accessories (`FX8`), 3D face mesh/makeup/occlusion (`FX9`), animated avatars (`FX10`), declarative effect packages (`FX11`), and visual editor (`FX12`).
+- **Gates FX0–FX5 (Complete):** Shared `FaceTrackingFrame` (`FX0`), Eye/Nose/Face-Width Reshaping (`FX1–FX3`), Advanced Jaw/Chin/Lips/Eye-Shape Reshaping + Presets (`FX4`), and Reusable Facial Masking + Multiscale Beauty & Retouching (`FX5`). See [docs/facial-effects-architecture.md](docs/facial-effects-architecture.md), [docs/facial-effects-guide.md](docs/facial-effects-guide.md), [docs/beauty-retouching-guide.md](docs/beauty-retouching-guide.md), [docs/facial-masking-architecture.md](docs/facial-masking-architecture.md), and [docs/sdk-capabilities.md](docs/sdk-capabilities.md).
+- **FX6–FX12 (Planned):** 2D stickers/accessories (`FX6`), expression triggers (`FX7`), 3D GLB accessories (`FX8`), 3D face mesh/makeup/occlusion (`FX9`), animated avatars (`FX10`), declarative effect packages (`FX11`), and visual editor (`FX12`).
 - **Gates G3–G5 (Planned):** Persistent multi-target track association, multi-person Active Speaker Detection via optional Modern Maxine NGC SDK, HDR hardware validation, and release packaging.
 
 ---

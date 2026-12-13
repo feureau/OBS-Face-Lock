@@ -57,6 +57,10 @@ struct SemanticContour {
   Vec2 left_cheek_center{};
   Vec2 right_jaw_center{};
   Vec2 left_jaw_center{};
+  Vec2 right_cheekbone{};
+  Vec2 left_cheekbone{};
+  Vec2 right_jaw_corner{};
+  Vec2 left_jaw_corner{};
   Vec2 chin{};
   float confidence = 0.0f;
   bool valid = false;
@@ -65,9 +69,25 @@ struct SemanticContour {
 struct SemanticMouth {
   Vec2 right_corner{};
   Vec2 left_corner{};
+  Vec2 upper_lip_top{};
+  Vec2 lower_lip_bottom{};
   Vec2 upper_lip_center{};
   Vec2 lower_lip_center{};
+  Vec2 center{};
+  float width_px = 0.0f;
+  float height_px = 0.0f;
   float openness_ratio = 0.0f;
+  float confidence = 0.0f;
+  bool valid = false;
+};
+
+struct SemanticBrows {
+  Vec2 right_inner{};
+  Vec2 right_center{};
+  Vec2 right_outer{};
+  Vec2 left_inner{};
+  Vec2 left_center{};
+  Vec2 left_outer{};
   float confidence = 0.0f;
   bool valid = false;
 };
@@ -78,6 +98,7 @@ struct SemanticLandmarks {
   SemanticNose nose{};
   SemanticContour contour{};
   SemanticMouth mouth{};
+  SemanticBrows brows{};
   bool valid = false;
 };
 

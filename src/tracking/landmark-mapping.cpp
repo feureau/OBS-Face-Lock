@@ -107,26 +107,55 @@ SemanticLandmarks extract_semantic_landmarks(const FaceSample& sample) {
       out.contour.left_cheek_center = mean3(13, 14, 15);
       out.contour.right_jaw_center = mean3(4, 5, 6);
       out.contour.left_jaw_center = mean3(10, 11, 12);
+      out.contour.right_cheekbone = out.contour.points[1];
+      out.contour.left_cheekbone = out.contour.points[15];
+      out.contour.right_jaw_corner = out.contour.points[4];
+      out.contour.left_jaw_corner = out.contour.points[12];
       out.contour.chin = out.contour.points[8];
       out.contour.confidence = csum / 17.0f;
       out.contour.valid = (out.contour.confidence >= 0.05f);
     }
   }
 
-  // Mouth (48, 54, 62, 66)
+  // Mouth (48, 51, 54, 57, 62, 66)
   {
-    float c0, c1, c2, c3;
+    float c0, c1, c2, c3, c4, c5;
     if (read_lm(sample, 48, out.mouth.right_corner, c0) &&
         read_lm(sample, 54, out.mouth.left_corner, c1) &&
+        read_lm(sample, 51, out.mouth.upper_lip_top, c4) &&
+        read_lm(sample, 57, out.mouth.lower_lip_bottom, c5) &&
         read_lm(sample, 62, out.mouth.upper_lip_center, c2) &&
         read_lm(sample, 66, out.mouth.lower_lip_center, c3)) {
       const float mw = std::hypot(out.mouth.left_corner.x - out.mouth.right_corner.x,
                                   out.mouth.left_corner.y - out.mouth.right_corner.y);
-      const float mh = std::hypot(out.mouth.lower_lip_center.x - out.mouth.upper_lip_center.x,
-                                  out.mouth.lower_lip_center.y - out.mouth.upper_lip_center.y);
-      out.mouth.openness_ratio = mh / std::max(mw, 2.0f);
-      out.mouth.confidence = 0.25f * (c0 + c1 + c2 + c3);
-      out.mouth.valid = (mw > 2.0f);
+      const float mh_inner = std::hypot(out.mouth.lower_lip_center.x - out.mouth.upper_lip_center.x,
+                                        out.mouth.lower_lip_center.y - out.mouth.upper_lip_center.y);
+      const float mh_outer = std::hypot(out.mouth.lower_lip_bottom.x - out.mouth.upper_lip_top.x,
+                                        out.mouth.lower_lip_bottom.y - out.mouth.upper_lip_top.y);
+      out.mouth.width_px = mw;
+      out.mouth.height_px = std::max(mh_outer, 2.0f);
+      out.mouth.center = {
+          0.25f * (out.mouth.right_corner.x + out.mouth.left_corner.x +
+                   out.mouth.upper_lip_top.x + out.mouth.lower_lip_bottom.x),
+          0.25f * (out.mouth.right_corner.y + out.mouth.left_corner.y +
+                   out.mouth.upper_lip_top.y + out.mouth.lower_lip_bottom.y)};
+      out.mouth.openness_ratio = mh_inner / std::max(mw, 2.0f);
+      out.mouth.confidence = (c0 + c1 + c2 + c3 + c4 + c5) / 6.0f;
+      out.mouth.valid = (mw > 2.0f) && (out.mouth.confidence >= 0.05f);
+    }
+  }
+
+  // Eyebrows (17..21 right, 22..26 left)
+  {
+    float cb[6]{};
+    if (read_lm(sample, 17, out.brows.right_outer, cb[0]) &&
+        read_lm(sample, 19, out.brows.right_center, cb[1]) &&
+        read_lm(sample, 21, out.brows.right_inner, cb[2]) &&
+        read_lm(sample, 22, out.brows.left_inner, cb[3]) &&
+        read_lm(sample, 24, out.brows.left_center, cb[4]) &&
+        read_lm(sample, 26, out.brows.left_outer, cb[5])) {
+      out.brows.confidence = (cb[0] + cb[1] + cb[2] + cb[3] + cb[4] + cb[5]) / 6.0f;
+      out.brows.valid = (out.brows.confidence >= 0.05f);
     }
   }
 

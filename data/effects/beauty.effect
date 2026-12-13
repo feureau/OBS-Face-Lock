@@ -1,0 +1,68 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float4 roi_uv_rect; // (u0, v0, du, dv) in [0..1] source UV space
+uniform float4 filter_params; // (step_u, step_v, range_sigma_inv_sq, 0)
+
+sampler_state linear_clamp_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 PSBilateralROI(VertData v_in) : TARGET
+{
+	float2 center_uv = roi_uv_rect.xy + v_in.uv * roi_uv_rect.zw;
+	float4 c0 = image.Sample(linear_clamp_sampler, center_uv);
+	float3 sum_rgb = c0.rgb;
+	float sum_w = 1.0;
+
+	float su = filter_params.x;
+	float sv = filter_params.y;
+	float sigma_inv_sq = filter_params.z;
+
+	float2 offsets[8] = {
+		float2(-su, 0.0), float2(su, 0.0),
+		float2(0.0, -sv), float2(0.0, sv),
+		float2(-su, -sv), float2(su, -sv),
+		float2(-su, sv),  float2(su, sv)
+	};
+	float spatial_w[8] = {
+		0.78, 0.78, 0.78, 0.78,
+		0.60, 0.60, 0.60, 0.60
+	};
+
+	for (int i = 0; i < 8; ++i) {
+		float2 suv = clamp(center_uv + offsets[i], roi_uv_rect.xy, roi_uv_rect.xy + roi_uv_rect.zw);
+		float4 cs = image.Sample(linear_clamp_sampler, suv);
+		float3 dc = cs.rgb - c0.rgb;
+		float range_w = exp(-dot(dc, dc) * sigma_inv_sq);
+		float w = spatial_w[i] * range_w * cs.a;
+		sum_rgb += cs.rgb * w;
+		sum_w += w;
+	}
+
+	return float4(sum_rgb / max(sum_w, 0.0001), c0.a);
+}
+
+technique BilateralROI
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBilateralROI(v_in);
+	}
+}

@@ -21,6 +21,9 @@ class FaceWidthDeformationEffect final : public IFaceEffect {
   float smooth_face_w_ = 0.0f;
   std::array<float, 4> smooth_strength_{};
   std::array<ContourWarpZone, 4> zones_{};
+  float smooth_chin_gx_ = 0.0f;
+  float smooth_chin_sy_ = 0.0f;
+  ChinWarpParams chin_{};
 };
 
 } // namespace face_lock

@@ -295,10 +295,16 @@ struct FaceLockFilter {
 
   gs_effect_t* stabilize_effect = nullptr;
   gs_effect_t* downscale_effect = nullptr;
+  gs_effect_t* beauty_effect = nullptr;
   gs_texrender_t* capture_texrender = nullptr;
   gs_texrender_t* downscale_texrender = nullptr;
+  gs_texrender_t* beauty_fine_texrender = nullptr;
+  gs_texrender_t* beauty_coarse_texrender = nullptr;
+  uint32_t beauty_tex_dim = 0;
 
   gs_eparam_t* param_image = nullptr;
+  gs_eparam_t* param_beauty_fine_image = nullptr;
+  gs_eparam_t* param_beauty_coarse_image = nullptr;
   gs_eparam_t* param_source_size = nullptr;
   gs_eparam_t* param_output_size = nullptr;
   gs_eparam_t* param_inv_row0 = nullptr;
@@ -308,13 +314,21 @@ struct FaceLockFilter {
   gs_eparam_t* param_multiplier = nullptr;
 
   gs_eparam_t* param_fx_flags = nullptr;
+  gs_eparam_t* param_fx_flags2 = nullptr;
   gs_eparam_t* param_fx_eye_r_cr = nullptr;
   gs_eparam_t* param_fx_eye_r_ax = nullptr;
+  gs_eparam_t* param_fx_eye_r_st = nullptr;
   gs_eparam_t* param_fx_eye_l_cr = nullptr;
   gs_eparam_t* param_fx_eye_l_ax = nullptr;
+  gs_eparam_t* param_fx_eye_l_st = nullptr;
   gs_eparam_t* param_fx_nose_cr = nullptr;
   gs_eparam_t* param_fx_nose_ax = nullptr;
   gs_eparam_t* param_fx_nose_v = nullptr;
+  gs_eparam_t* param_fx_mouth_cr = nullptr;
+  gs_eparam_t* param_fx_mouth_ax = nullptr;
+  gs_eparam_t* param_fx_chin_cr = nullptr;
+  gs_eparam_t* param_fx_chin_ax = nullptr;
+  gs_eparam_t* param_fx_chin_sv = nullptr;
   gs_eparam_t* param_fx_c0_cr = nullptr;
   gs_eparam_t* param_fx_c0_du = nullptr;
   gs_eparam_t* param_fx_c1_cr = nullptr;
@@ -324,6 +338,32 @@ struct FaceLockFilter {
   gs_eparam_t* param_fx_c3_cr = nullptr;
   gs_eparam_t* param_fx_c3_du = nullptr;
   gs_eparam_t* param_fx_contour_v = nullptr;
+
+  gs_eparam_t* param_b_flags = nullptr;
+  gs_eparam_t* param_b_roi_px = nullptr;
+  gs_eparam_t* param_b_face_cr = nullptr;
+  gs_eparam_t* param_b_face_uv = nullptr;
+  gs_eparam_t* param_b_tex_p = nullptr;
+  gs_eparam_t* param_b_col_p = nullptr;
+  gs_eparam_t* param_b_ret_p = nullptr;
+  gs_eparam_t* param_b_ex_reye_cr = nullptr;
+  gs_eparam_t* param_b_ex_reye_ax = nullptr;
+  gs_eparam_t* param_b_ex_leye_cr = nullptr;
+  gs_eparam_t* param_b_ex_leye_ax = nullptr;
+  gs_eparam_t* param_b_ex_rbrow_cr = nullptr;
+  gs_eparam_t* param_b_ex_lbrow_cr = nullptr;
+  gs_eparam_t* param_b_ex_mouth_cr = nullptr;
+  gs_eparam_t* param_b_ex_nostr_cr = nullptr;
+  gs_eparam_t* param_b_ue_r_cr = nullptr;
+  gs_eparam_t* param_b_ue_l_cr = nullptr;
+  gs_eparam_t* param_b_eb_r_cr = nullptr;
+  gs_eparam_t* param_b_eb_l_cr = nullptr;
+  gs_eparam_t* param_b_teeth_cr = nullptr;
+  gs_eparam_t* param_b_teeth_st = nullptr;
+
+  gs_eparam_t* param_beauty_image = nullptr;
+  gs_eparam_t* param_beauty_roi_uv = nullptr;
+  gs_eparam_t* param_beauty_filter_params = nullptr;
 
   gs_eparam_t* param_downscale_image = nullptr;
 
@@ -462,8 +502,20 @@ void* filter_create(obs_data_t* settings, obs_source_t* source) {
     bfree(downscale_path);
   }
 
+  if (char* beauty_path = obs_module_file("effects/beauty.effect")) {
+    char* errors = nullptr;
+    filter->beauty_effect = gs_effect_create_from_file(beauty_path, &errors);
+    if (!filter->beauty_effect) {
+      obs_log(LOG_ERROR, "Failed to load beauty.effect: %s", errors ? errors : "unknown");
+    }
+    bfree(errors);
+    bfree(beauty_path);
+  }
+
   if (filter->stabilize_effect) {
     filter->param_image = gs_effect_get_param_by_name(filter->stabilize_effect, "image");
+    filter->param_beauty_fine_image = gs_effect_get_param_by_name(filter->stabilize_effect, "beauty_fine_image");
+    filter->param_beauty_coarse_image = gs_effect_get_param_by_name(filter->stabilize_effect, "beauty_coarse_image");
     filter->param_source_size = gs_effect_get_param_by_name(filter->stabilize_effect, "source_size");
     filter->param_output_size = gs_effect_get_param_by_name(filter->stabilize_effect, "output_size");
     filter->param_inv_row0 = gs_effect_get_param_by_name(filter->stabilize_effect, "inv_row0");
@@ -473,13 +525,21 @@ void* filter_create(obs_data_t* settings, obs_source_t* source) {
     filter->param_multiplier = gs_effect_get_param_by_name(filter->stabilize_effect, "multiplier");
 
     filter->param_fx_flags = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_flags");
+    filter->param_fx_flags2 = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_flags2");
     filter->param_fx_eye_r_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_r_cr");
     filter->param_fx_eye_r_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_r_ax");
+    filter->param_fx_eye_r_st = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_r_st");
     filter->param_fx_eye_l_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_l_cr");
     filter->param_fx_eye_l_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_l_ax");
+    filter->param_fx_eye_l_st = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_l_st");
     filter->param_fx_nose_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_nose_cr");
     filter->param_fx_nose_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_nose_ax");
     filter->param_fx_nose_v = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_nose_v");
+    filter->param_fx_mouth_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_mouth_cr");
+    filter->param_fx_mouth_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_mouth_ax");
+    filter->param_fx_chin_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_chin_cr");
+    filter->param_fx_chin_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_chin_ax");
+    filter->param_fx_chin_sv = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_chin_sv");
     filter->param_fx_c0_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c0_cr");
     filter->param_fx_c0_du = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c0_du");
     filter->param_fx_c1_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c1_cr");
@@ -489,6 +549,33 @@ void* filter_create(obs_data_t* settings, obs_source_t* source) {
     filter->param_fx_c3_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c3_cr");
     filter->param_fx_c3_du = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c3_du");
     filter->param_fx_contour_v = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_contour_v");
+
+    filter->param_b_flags = gs_effect_get_param_by_name(filter->stabilize_effect, "b_flags");
+    filter->param_b_roi_px = gs_effect_get_param_by_name(filter->stabilize_effect, "b_roi_px");
+    filter->param_b_face_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_face_cr");
+    filter->param_b_face_uv = gs_effect_get_param_by_name(filter->stabilize_effect, "b_face_uv");
+    filter->param_b_tex_p = gs_effect_get_param_by_name(filter->stabilize_effect, "b_tex_p");
+    filter->param_b_col_p = gs_effect_get_param_by_name(filter->stabilize_effect, "b_col_p");
+    filter->param_b_ret_p = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ret_p");
+    filter->param_b_ex_reye_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_reye_cr");
+    filter->param_b_ex_reye_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_reye_ax");
+    filter->param_b_ex_leye_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_leye_cr");
+    filter->param_b_ex_leye_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_leye_ax");
+    filter->param_b_ex_rbrow_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_rbrow_cr");
+    filter->param_b_ex_lbrow_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_lbrow_cr");
+    filter->param_b_ex_mouth_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_mouth_cr");
+    filter->param_b_ex_nostr_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ex_nostr_cr");
+    filter->param_b_ue_r_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ue_r_cr");
+    filter->param_b_ue_l_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_ue_l_cr");
+    filter->param_b_eb_r_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_eb_r_cr");
+    filter->param_b_eb_l_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_eb_l_cr");
+    filter->param_b_teeth_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "b_teeth_cr");
+    filter->param_b_teeth_st = gs_effect_get_param_by_name(filter->stabilize_effect, "b_teeth_st");
+  }
+  if (filter->beauty_effect) {
+    filter->param_beauty_image = gs_effect_get_param_by_name(filter->beauty_effect, "image");
+    filter->param_beauty_roi_uv = gs_effect_get_param_by_name(filter->beauty_effect, "roi_uv_rect");
+    filter->param_beauty_filter_params = gs_effect_get_param_by_name(filter->beauty_effect, "filter_params");
   }
   if (filter->downscale_effect) {
     filter->param_downscale_image = gs_effect_get_param_by_name(filter->downscale_effect, "image");
@@ -525,6 +612,14 @@ void filter_destroy(void* data) {
   filter->tracker.release();
   filter->interop.release();
 
+  if (filter->beauty_coarse_texrender) {
+    gs_texrender_destroy(filter->beauty_coarse_texrender);
+    filter->beauty_coarse_texrender = nullptr;
+  }
+  if (filter->beauty_fine_texrender) {
+    gs_texrender_destroy(filter->beauty_fine_texrender);
+    filter->beauty_fine_texrender = nullptr;
+  }
   if (filter->downscale_texrender) {
     gs_texrender_destroy(filter->downscale_texrender);
     filter->downscale_texrender = nullptr;
@@ -532,6 +627,10 @@ void filter_destroy(void* data) {
   if (filter->capture_texrender) {
     gs_texrender_destroy(filter->capture_texrender);
     filter->capture_texrender = nullptr;
+  }
+  if (filter->beauty_effect) {
+    gs_effect_destroy(filter->beauty_effect);
+    filter->beauty_effect = nullptr;
   }
   if (filter->downscale_effect) {
     gs_effect_destroy(filter->downscale_effect);
@@ -551,7 +650,7 @@ void filter_destroy(void* data) {
 obs_properties_t* filter_get_properties(void* data) {
   auto* filter = static_cast<FaceLockFilter*>(data);
   const RuntimeStatus status = filter ? filter->runtime_status : RuntimeStatus{};
-  return create_filter_properties(status);
+  return create_filter_properties(status, filter ? filter->context : nullptr);
 }
 
 void filter_video_tick(void* data, float /*seconds*/) {
@@ -704,7 +803,8 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
       s.debug_overlay || s.performance_logging || s.diagnostic_csv_export ||
       s.diagnostic_mode == DiagnosticMode::LandmarkOverlay ||
       s.diagnostic_mode == DiagnosticMode::AnchorOverlay ||
-      s.diagnostic_mode == DiagnosticMode::DownscaledInputPreview;
+      s.diagnostic_mode == DiagnosticMode::DownscaledInputPreview ||
+      s.diagnostic_mode == DiagnosticMode::BeautyMaskPreview;
   const TrackingRequirements req =
       filter->effect_stack.combined_requirements(s, stab_needs_tracking || diag_needs_tracking);
   if (!req.need_landmarks) {
@@ -1216,31 +1316,152 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
   gs_effect_set_float(filter->param_multiplier, multiplier);
 
   const ReshapeShaderParams& rp = filter->effect_stack.reshape_params();
+  const BeautyShaderParams& bp = filter->effect_stack.beauty_params();
+  const bool want_mask_preview = (s.diagnostic_mode == DiagnosticMode::BeautyMaskPreview);
+  const bool use_beauty =
+      bp.active && s.diagnostic_mode != DiagnosticMode::CapturedTexturePassthrough &&
+      s.diagnostic_mode != DiagnosticMode::ForcedTranslation200Px;
+  const bool use_reshape =
+      rp.active && s.diagnostic_mode != DiagnosticMode::CapturedTexturePassthrough &&
+      s.diagnostic_mode != DiagnosticMode::ForcedTranslation200Px;
+
+  auto set_v4 = [](gs_eparam_t* p, float x, float y, float z, float w) {
+    if (!p) return;
+    struct vec4 v{x, y, z, w};
+    gs_effect_set_vec4(p, &v);
+  };
+
+  // Run ROI bilateral smoothing passes ONLY when skin smoothing / blemish / tone evenness is active
+  gs_texture_t* fine_tex = src_tex;
+  gs_texture_t* coarse_tex = src_tex;
+  bool smoothing_ready = false;
+  if (use_beauty && bp.smoothing_active && bp.masks.roi.valid && filter->beauty_effect) {
+    const uint32_t target_dim =
+        (bp.quality == BeautyQuality::Performance) ? 256u
+        : (bp.quality == BeautyQuality::High)      ? 512u
+                                                   : 384u;
+    if (filter->beauty_tex_dim != target_dim || !filter->beauty_fine_texrender ||
+        !filter->beauty_coarse_texrender) {
+      if (filter->beauty_fine_texrender) gs_texrender_destroy(filter->beauty_fine_texrender);
+      if (filter->beauty_coarse_texrender) gs_texrender_destroy(filter->beauty_coarse_texrender);
+      filter->beauty_fine_texrender = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+      filter->beauty_coarse_texrender = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+      filter->beauty_tex_dim = target_dim;
+    }
+
+    if (filter->beauty_fine_texrender && filter->beauty_coarse_texrender) {
+      const float roi_u0 = static_cast<float>(bp.masks.roi.x) / static_cast<float>(src_w);
+      const float roi_v0 = static_cast<float>(bp.masks.roi.y) / static_cast<float>(src_h);
+      const float roi_du = static_cast<float>(bp.masks.roi.width) / static_cast<float>(src_w);
+      const float roi_dv = static_cast<float>(bp.masks.roi.height) / static_cast<float>(src_h);
+      const float fine_rad = (bp.quality == BeautyQuality::High) ? 2.5f : 2.0f;
+      const float coarse_rad = (bp.quality == BeautyQuality::High) ? 6.5f : 5.0f;
+
+      const bool prev_beauty_srgb = gs_framebuffer_srgb_enabled();
+      gs_enable_framebuffer_srgb(false);
+      gs_blend_state_push();
+      gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
+
+      // Pass 1: Fine joint-bilateral from original sRGB source -> linear RGBA16F ROI
+      gs_texrender_reset(filter->beauty_fine_texrender);
+      if (gs_texrender_begin(filter->beauty_fine_texrender, target_dim, target_dim)) {
+        struct vec4 clear_c{};
+        gs_clear(GS_CLEAR_COLOR, &clear_c, 0.0f, 0);
+        gs_ortho(0.0f, static_cast<float>(target_dim), 0.0f, static_cast<float>(target_dim), -100.0f, 100.0f);
+        gs_effect_set_texture_srgb(filter->param_beauty_image, src_tex);
+        set_v4(filter->param_beauty_roi_uv, roi_u0, roi_v0, roi_du, roi_dv);
+        set_v4(filter->param_beauty_filter_params,
+               roi_du * (fine_rad / static_cast<float>(target_dim)),
+               roi_dv * (fine_rad / static_cast<float>(target_dim)),
+               1.0f / (2.0f * 0.085f * 0.085f), 0.0f);
+        while (gs_effect_loop(filter->beauty_effect, "BilateralROI")) {
+          gs_draw_sprite(src_tex, 0, target_dim, target_dim);
+        }
+        gs_texrender_end(filter->beauty_fine_texrender);
+      }
+
+      gs_texture_t* ft = gs_texrender_get_texture(filter->beauty_fine_texrender);
+      if (ft) {
+        // Pass 2: Coarse edge-preserving from linear fine ROI -> linear coarse ROI
+        gs_texrender_reset(filter->beauty_coarse_texrender);
+        if (gs_texrender_begin(filter->beauty_coarse_texrender, target_dim, target_dim)) {
+          struct vec4 clear_c{};
+          gs_clear(GS_CLEAR_COLOR, &clear_c, 0.0f, 0);
+          gs_ortho(0.0f, static_cast<float>(target_dim), 0.0f, static_cast<float>(target_dim), -100.0f, 100.0f);
+          gs_effect_set_texture(filter->param_beauty_image, ft);
+          set_v4(filter->param_beauty_roi_uv, 0.0f, 0.0f, 1.0f, 1.0f);
+          set_v4(filter->param_beauty_filter_params,
+                 coarse_rad / static_cast<float>(target_dim),
+                 coarse_rad / static_cast<float>(target_dim),
+                 1.0f / (2.0f * 0.14f * 0.14f), 0.0f);
+          while (gs_effect_loop(filter->beauty_effect, "BilateralROI")) {
+            gs_draw_sprite(ft, 0, target_dim, target_dim);
+          }
+          gs_texrender_end(filter->beauty_coarse_texrender);
+        }
+        gs_texture_t* ct = gs_texrender_get_texture(filter->beauty_coarse_texrender);
+        if (ct) {
+          fine_tex = ft;
+          coarse_tex = ct;
+          smoothing_ready = true;
+        }
+      }
+
+      gs_blend_state_pop();
+      gs_enable_framebuffer_srgb(prev_beauty_srgb);
+    }
+  }
+
   const char* tech_name = "Draw";
-  if (rp.active && s.diagnostic_mode != DiagnosticMode::CapturedTexturePassthrough &&
-      s.diagnostic_mode != DiagnosticMode::ForcedTranslation200Px) {
+  if (want_mask_preview && bp.masks.valid) {
+    tech_name = "DrawBeautyMaskPreview";
+  } else if (use_beauty) {
+    tech_name = "DrawReshapeBeauty";
+  } else if (use_reshape) {
     tech_name = "DrawReshape";
-    auto set_v4 = [](gs_eparam_t* p, float x, float y, float z, float w) {
-      if (!p) return;
-      struct vec4 v{x, y, z, w};
-      gs_effect_set_vec4(p, &v);
-    };
+  }
+
+  if (use_reshape || use_beauty || (want_mask_preview && bp.masks.valid)) {
     set_v4(filter->param_fx_flags, rp.eyes_active ? 1.0f : 0.0f,
-           rp.nose_active ? 1.0f : 0.0f, rp.face_width_active ? 1.0f : 0.0f, 0.0f);
+           rp.nose_active ? 1.0f : 0.0f, rp.face_width_active ? 1.0f : 0.0f,
+           rp.mouth_active ? 1.0f : 0.0f);
+    set_v4(filter->param_fx_flags2, rp.chin_active ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+
     set_v4(filter->param_fx_eye_r_cr, rp.right_eye.center_px.x, rp.right_eye.center_px.y,
            rp.right_eye.radius_x, rp.right_eye.radius_y);
     set_v4(filter->param_fx_eye_r_ax, rp.right_eye.u_axis.x, rp.right_eye.u_axis.y,
-           rp.right_eye.active ? rp.right_eye.log_gain : 0.0f, 0.0f);
+           rp.right_eye.active ? rp.right_eye.log_gain_x : 0.0f,
+           rp.right_eye.active ? rp.right_eye.log_gain_y : 0.0f);
+    set_v4(filter->param_fx_eye_r_st, rp.right_eye.inv_shift_px.x, rp.right_eye.inv_shift_px.y,
+           rp.right_eye.tilt_rad, 0.0f);
+
     set_v4(filter->param_fx_eye_l_cr, rp.left_eye.center_px.x, rp.left_eye.center_px.y,
            rp.left_eye.radius_x, rp.left_eye.radius_y);
     set_v4(filter->param_fx_eye_l_ax, rp.left_eye.u_axis.x, rp.left_eye.u_axis.y,
-           rp.left_eye.active ? rp.left_eye.log_gain : 0.0f, 0.0f);
+           rp.left_eye.active ? rp.left_eye.log_gain_x : 0.0f,
+           rp.left_eye.active ? rp.left_eye.log_gain_y : 0.0f);
+    set_v4(filter->param_fx_eye_l_st, rp.left_eye.inv_shift_px.x, rp.left_eye.inv_shift_px.y,
+           rp.left_eye.tilt_rad, 0.0f);
+
     set_v4(filter->param_fx_nose_cr, rp.nose.center_px.x, rp.nose.center_px.y,
            rp.nose.radius_x, rp.nose.radius_y);
     set_v4(filter->param_fx_nose_ax, rp.nose.u_axis.x, rp.nose.u_axis.y,
            rp.nose.active ? rp.nose.log_gain_x : 0.0f,
            rp.nose.active ? rp.nose.log_gain_y : 0.0f);
     set_v4(filter->param_fx_nose_v, rp.nose.v_axis.x, rp.nose.v_axis.y, 0.0f, 0.0f);
+
+    set_v4(filter->param_fx_mouth_cr, rp.mouth.center_px.x, rp.mouth.center_px.y,
+           rp.mouth.radius_x, rp.mouth.radius_y);
+    set_v4(filter->param_fx_mouth_ax, rp.mouth.u_axis.x, rp.mouth.u_axis.y,
+           rp.mouth.active ? rp.mouth.log_gain_x : 0.0f,
+           rp.mouth.active ? rp.mouth.log_gain_y : 0.0f);
+
+    set_v4(filter->param_fx_chin_cr, rp.chin.center_px.x, rp.chin.center_px.y,
+           rp.chin.radius_x, rp.chin.radius_y);
+    set_v4(filter->param_fx_chin_ax, rp.chin.u_axis.x, rp.chin.u_axis.y,
+           rp.chin.active ? rp.chin.log_gain_x : 0.0f, 0.0f);
+    set_v4(filter->param_fx_chin_sv, rp.chin.inv_shift_px.x, rp.chin.inv_shift_px.y,
+           rp.chin.v_axis.x, rp.chin.v_axis.y);
 
     const auto& cz = rp.contour_zones;
     set_v4(filter->param_fx_c0_cr, cz[0].center_px.x, cz[0].center_px.y, cz[0].radius_x, cz[0].radius_y);
@@ -1256,6 +1477,51 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
     set_v4(filter->param_fx_c3_du, cz[3].active ? cz[3].inv_disp_px.x : 0.0f,
            cz[3].active ? cz[3].inv_disp_px.y : 0.0f, cz[3].u_axis.x, cz[3].u_axis.y);
     set_v4(filter->param_fx_contour_v, cz[0].v_axis.x, cz[0].v_axis.y, 0.0f, 0.0f);
+  }
+
+  if (use_beauty || (want_mask_preview && bp.masks.valid)) {
+    const auto& bm = bp.masks;
+    if (filter->param_beauty_fine_image) gs_effect_set_texture(filter->param_beauty_fine_image, fine_tex);
+    if (filter->param_beauty_coarse_image) gs_effect_set_texture(filter->param_beauty_coarse_image, coarse_tex);
+    set_v4(filter->param_b_flags, smoothing_ready ? 1.0f : 0.0f,
+           bp.color_active ? 1.0f : 0.0f, bp.retouch_active ? 1.0f : 0.0f, 0.0f);
+    set_v4(filter->param_b_roi_px, static_cast<float>(bm.roi.x), static_cast<float>(bm.roi.y),
+           static_cast<float>(bm.roi.width), static_cast<float>(bm.roi.height));
+    set_v4(filter->param_b_face_cr, bm.face_center_px.x, bm.face_center_px.y, bm.face_rx, bm.face_ry);
+    set_v4(filter->param_b_face_uv, bm.u_axis.x, bm.u_axis.y, bm.v_axis.x, bm.v_axis.y);
+    set_v4(filter->param_b_tex_p, bp.skin_smoothing, bp.detail_preservation,
+           bp.blemish_softening, bp.tone_evenness);
+    set_v4(filter->param_b_col_p, bp.skin_brightness, bp.skin_warmth,
+           bp.skin_saturation, bp.shine_reduction);
+    set_v4(filter->param_b_ret_p, bp.under_eye, bp.eye_brightening, bp.teeth_whitening, 0.0f);
+    set_v4(filter->param_b_ex_reye_cr, bm.right_eye.center_px.x, bm.right_eye.center_px.y,
+           bm.right_eye.radius_x, bm.right_eye.radius_y);
+    set_v4(filter->param_b_ex_reye_ax, bm.right_eye.u_axis.x, bm.right_eye.u_axis.y,
+           bm.right_eye.active ? bm.right_eye.strength : 0.0f, 0.0f);
+    set_v4(filter->param_b_ex_leye_cr, bm.left_eye.center_px.x, bm.left_eye.center_px.y,
+           bm.left_eye.radius_x, bm.left_eye.radius_y);
+    set_v4(filter->param_b_ex_leye_ax, bm.left_eye.u_axis.x, bm.left_eye.u_axis.y,
+           bm.left_eye.active ? bm.left_eye.strength : 0.0f, 0.0f);
+    set_v4(filter->param_b_ex_rbrow_cr, bm.right_brow.center_px.x, bm.right_brow.center_px.y,
+           bm.right_brow.radius_x, bm.right_brow.radius_y);
+    set_v4(filter->param_b_ex_lbrow_cr, bm.left_brow.center_px.x, bm.left_brow.center_px.y,
+           bm.left_brow.radius_x, bm.left_brow.radius_y);
+    set_v4(filter->param_b_ex_mouth_cr, bm.mouth.center_px.x, bm.mouth.center_px.y,
+           bm.mouth.radius_x, bm.mouth.radius_y);
+    set_v4(filter->param_b_ex_nostr_cr, bm.nostrils.center_px.x, bm.nostrils.center_px.y,
+           bm.nostrils.radius_x, bm.nostrils.radius_y);
+    set_v4(filter->param_b_ue_r_cr, bm.right_under_eye.center_px.x, bm.right_under_eye.center_px.y,
+           bm.right_under_eye.radius_x, bm.right_under_eye.radius_y);
+    set_v4(filter->param_b_ue_l_cr, bm.left_under_eye.center_px.x, bm.left_under_eye.center_px.y,
+           bm.left_under_eye.radius_x, bm.left_under_eye.radius_y);
+    set_v4(filter->param_b_eb_r_cr, bm.right_eye_bright.center_px.x, bm.right_eye_bright.center_px.y,
+           bm.right_eye_bright.radius_x, bm.right_eye_bright.radius_y);
+    set_v4(filter->param_b_eb_l_cr, bm.left_eye_bright.center_px.x, bm.left_eye_bright.center_px.y,
+           bm.left_eye_bright.radius_x, bm.left_eye_bright.radius_y);
+    set_v4(filter->param_b_teeth_cr, bm.teeth_region.center_px.x, bm.teeth_region.center_px.y,
+           bm.teeth_region.radius_x, bm.teeth_region.radius_y);
+    set_v4(filter->param_b_teeth_st, bm.teeth_region.active ? bm.teeth_region.strength : 0.0f,
+           0.0f, 0.0f, 0.0f);
   }
 
   gs_blend_state_push();

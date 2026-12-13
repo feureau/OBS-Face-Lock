@@ -1,5 +1,7 @@
 uniform float4x4 ViewProj;
 uniform texture2d image;
+uniform texture2d beauty_fine_image;
+uniform texture2d beauty_coarse_image;
 
 uniform float2 source_size;
 uniform float2 output_size;
@@ -9,24 +11,55 @@ uniform float2 inv_offset;
 uniform float border_alpha;
 uniform float multiplier;
 
-// Facial Reshaping (FX1 - FX3) uniforms (used only by DrawReshape)
-uniform float4 fx_flags;      // (eyes_active, nose_active, face_width_active, 0)
-uniform float4 fx_eye_r_cr;   // (center.x, center.y, rx, ry)
-uniform float4 fx_eye_r_ax;   // (u.x, u.y, log_gain, 0)
-uniform float4 fx_eye_l_cr;   // (center.x, center.y, rx, ry)
-uniform float4 fx_eye_l_ax;   // (u.x, u.y, log_gain, 0)
-uniform float4 fx_nose_cr;    // (center.x, center.y, rx, ry)
-uniform float4 fx_nose_ax;    // (u.x, u.y, log_gain_x, log_gain_y)
-uniform float4 fx_nose_v;     // (v.x, v.y, 0, 0)
-uniform float4 fx_c0_cr;      // (center.x, center.y, rx, ry)
-uniform float4 fx_c0_du;      // (inv_disp.x, inv_disp.y, u.x, u.y)
+// Facial Reshaping (FX1 - FX4) uniforms
+uniform float4 fx_flags;       // (eyes_active, nose_active, face_width_active, mouth_active)
+uniform float4 fx_flags2;      // (chin_active, 0, 0, 0)
+uniform float4 fx_eye_r_cr;    // (center.x, center.y, rx, ry)
+uniform float4 fx_eye_r_ax;    // (u.x, u.y, log_gain_x, log_gain_y)
+uniform float4 fx_eye_r_st;    // (inv_shift.x, inv_shift.y, tilt_rad, 0)
+uniform float4 fx_eye_l_cr;
+uniform float4 fx_eye_l_ax;
+uniform float4 fx_eye_l_st;
+uniform float4 fx_nose_cr;
+uniform float4 fx_nose_ax;
+uniform float4 fx_nose_v;
+uniform float4 fx_mouth_cr;
+uniform float4 fx_mouth_ax;
+uniform float4 fx_chin_cr;
+uniform float4 fx_chin_ax;     // (u.x, u.y, log_gain_x, 0)
+uniform float4 fx_chin_sv;     // (inv_shift.x, inv_shift.y, v.x, v.y)
+uniform float4 fx_c0_cr;
+uniform float4 fx_c0_du;
 uniform float4 fx_c1_cr;
 uniform float4 fx_c1_du;
 uniform float4 fx_c2_cr;
 uniform float4 fx_c2_du;
 uniform float4 fx_c3_cr;
 uniform float4 fx_c3_du;
-uniform float4 fx_contour_v;  // (v.x, v.y, 0, 0)
+uniform float4 fx_contour_v;
+
+// Beauty & Retouching (FX5) uniforms
+uniform float4 b_flags;        // (smoothing_active, color_active, retouch_active, 0)
+uniform float4 b_roi_px;       // (roi_x, roi_y, roi_w, roi_h)
+uniform float4 b_face_cr;      // (center.x, center.y, rx, ry)
+uniform float4 b_face_uv;      // (u.x, u.y, v.x, v.y)
+uniform float4 b_tex_p;        // (skin_smoothing, detail_pres, blemish_soft, tone_evenness)
+uniform float4 b_col_p;        // (brightness, warmth, saturation, shine_reduction)
+uniform float4 b_ret_p;        // (under_eye, eye_bright, teeth_white, 0)
+uniform float4 b_ex_reye_cr;   // (cx, cy, rx, ry)
+uniform float4 b_ex_reye_ax;   // (ux, uy, strength, 0)
+uniform float4 b_ex_leye_cr;
+uniform float4 b_ex_leye_ax;
+uniform float4 b_ex_rbrow_cr;
+uniform float4 b_ex_lbrow_cr;
+uniform float4 b_ex_mouth_cr;
+uniform float4 b_ex_nostr_cr;
+uniform float4 b_ue_r_cr;      // Right under-eye
+uniform float4 b_ue_l_cr;      // Left under-eye
+uniform float4 b_eb_r_cr;      // Right eye brighten
+uniform float4 b_eb_l_cr;      // Left eye brighten
+uniform float4 b_teeth_cr;     // (cx, cy, rx, ry)
+uniform float4 b_teeth_st;     // (strength, 0, 0, 0)
 
 sampler_state linear_clamp_sampler {
 	Filter   = Linear;
@@ -47,9 +80,9 @@ VertData VSDefault(VertData v_in)
 	return vert_out;
 }
 
-float2 ApplyEyeInverse(float2 p, float4 cr, float4 ax)
+float2 ApplyEyeInverse(float2 p, float4 cr, float4 ax, float4 st)
 {
-	if (abs(ax.z) <= 0.001)
+	if (abs(ax.z) <= 0.001 && abs(ax.w) <= 0.001 && dot(st.xy, st.xy) <= 0.001 && abs(st.z) <= 0.001)
 		return p;
 	float2 d = p - cr.xy;
 	float2 u = ax.xy;
@@ -63,8 +96,18 @@ float2 ApplyEyeInverse(float2 p, float4 cr, float4 ax)
 		return p;
 	float t = 1.0 - r2;
 	float w = t * t;
-	float s = exp(-ax.z * w);
-	return cr.xy + u * (lx * s) + v * (ly * s);
+	float sx = lx * exp(-ax.z * w);
+	float sy = ly * exp(-ax.w * w);
+	if (abs(st.z) > 0.001) {
+		float ang = -st.z * w;
+		float c = cos(ang);
+		float s = sin(ang);
+		float rx = sx * c - sy * s;
+		float ry = sx * s + sy * c;
+		sx = rx;
+		sy = ry;
+	}
+	return cr.xy + u * sx + v * sy + st.xy * w;
 }
 
 float2 ApplyNoseInverse(float2 p, float4 cr, float4 ax, float2 v)
@@ -80,9 +123,46 @@ float2 ApplyNoseInverse(float2 p, float4 cr, float4 ax, float2 v)
 		return p;
 	float t = 1.0 - r2;
 	float w = t * t;
+	return cr.xy + u * (lx * exp(-ax.z * w)) + v * (ly * exp(-ax.w * w));
+}
+
+float2 ApplyMouthInverse(float2 p, float4 cr, float4 ax)
+{
+	if (abs(ax.z) <= 0.001 && abs(ax.w) <= 0.001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float2 v = float2(-u.y, u.x);
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	return cr.xy + u * (lx * exp(-ax.z * w)) + v * (ly * exp(-ax.w * w));
+}
+
+float2 ApplyChinInverse(float2 p, float4 cr, float4 ax, float4 sv)
+{
+	if (abs(ax.z) <= 0.001 && dot(sv.xy, sv.xy) <= 0.001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float2 v = sv.zw;
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
 	float sx = lx * exp(-ax.z * w);
-	float sy = ly * exp(-ax.w * w);
-	return cr.xy + u * sx + v * sy;
+	return cr.xy + u * sx + v * ly + sv.xy * w;
 }
 
 float2 ApplyContourInverse(float2 p, float4 cr, float4 du, float2 v)
@@ -99,8 +179,61 @@ float2 ApplyContourInverse(float2 p, float4 cr, float4 du, float2 v)
 	if (r2 >= 1.0)
 		return p;
 	float t = 1.0 - r2;
-	float w = t * t;
-	return p + du.xy * w;
+	return p + du.xy * (t * t);
+}
+
+float2 ApplyAllReshaping(float2 src_px)
+{
+	if (fx_flags.z > 0.5) {
+		float2 cv = fx_contour_v.xy;
+		src_px = ApplyContourInverse(src_px, fx_c0_cr, fx_c0_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c1_cr, fx_c1_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c2_cr, fx_c2_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c3_cr, fx_c3_du, cv);
+	}
+	if (fx_flags2.x > 0.5) {
+		src_px = ApplyChinInverse(src_px, fx_chin_cr, fx_chin_ax, fx_chin_sv);
+	}
+	if (fx_flags.w > 0.5) {
+		src_px = ApplyMouthInverse(src_px, fx_mouth_cr, fx_mouth_ax);
+	}
+	if (fx_flags.y > 0.5) {
+		src_px = ApplyNoseInverse(src_px, fx_nose_cr, fx_nose_ax, fx_nose_v.xy);
+	}
+	if (fx_flags.x > 0.5) {
+		src_px = ApplyEyeInverse(src_px, fx_eye_r_cr, fx_eye_r_ax, fx_eye_r_st);
+		src_px = ApplyEyeInverse(src_px, fx_eye_l_cr, fx_eye_l_ax, fx_eye_l_st);
+	}
+	return src_px;
+}
+
+float EllipseMask(float2 p, float4 cr, float2 u, float2 v, float feather_start)
+{
+	float2 d = p - cr.xy;
+	float nx = dot(d, u) / max(cr.z, 1.0);
+	float ny = dot(d, v) / max(cr.w, 1.0);
+	float r = sqrt(nx * nx + ny * ny);
+	return 1.0 - smoothstep(feather_start, 1.0, r);
+}
+
+float ComputeSkinMask(float2 p)
+{
+	float2 fu = b_face_uv.xy;
+	float2 fv = b_face_uv.zw;
+	float outer = EllipseMask(p, b_face_cr, fu, fv, 0.55);
+	if (outer <= 0.001)
+		return 0.0;
+
+	float ex_reye = EllipseMask(p, b_ex_reye_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.45) * b_ex_reye_ax.z;
+	float ex_leye = EllipseMask(p, b_ex_leye_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.45) * b_ex_leye_ax.z;
+	float ex_rbrow = EllipseMask(p, b_ex_rbrow_cr, fu, fv, 0.45);
+	float ex_lbrow = EllipseMask(p, b_ex_lbrow_cr, fu, fv, 0.45);
+	float ex_mouth = EllipseMask(p, b_ex_mouth_cr, fu, fv, 0.50);
+	float ex_nostr = EllipseMask(p, b_ex_nostr_cr, fu, fv, 0.40) * 0.90;
+
+	float prot = (1.0 - ex_reye) * (1.0 - ex_leye) * (1.0 - ex_rbrow) *
+	             (1.0 - ex_lbrow) * (1.0 - ex_mouth) * (1.0 - ex_nostr);
+	return saturate(outer * prot);
 }
 
 float4 PSStabilize(VertData v_in) : TARGET
@@ -126,20 +259,7 @@ float4 PSStabilizeReshape(VertData v_in) : TARGET
 		return float4(0.0, 0.0, 0.0, border_alpha);
 	}
 
-	if (fx_flags.z > 0.5) {
-		float2 cv = fx_contour_v.xy;
-		src_px = ApplyContourInverse(src_px, fx_c0_cr, fx_c0_du, cv);
-		src_px = ApplyContourInverse(src_px, fx_c1_cr, fx_c1_du, cv);
-		src_px = ApplyContourInverse(src_px, fx_c2_cr, fx_c2_du, cv);
-		src_px = ApplyContourInverse(src_px, fx_c3_cr, fx_c3_du, cv);
-	}
-	if (fx_flags.y > 0.5) {
-		src_px = ApplyNoseInverse(src_px, fx_nose_cr, fx_nose_ax, fx_nose_v.xy);
-	}
-	if (fx_flags.x > 0.5) {
-		src_px = ApplyEyeInverse(src_px, fx_eye_r_cr, fx_eye_r_ax);
-		src_px = ApplyEyeInverse(src_px, fx_eye_l_cr, fx_eye_l_ax);
-	}
+	src_px = ApplyAllReshaping(src_px);
 
 	float2 uv = src_px / source_size;
 	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
@@ -148,6 +268,143 @@ float4 PSStabilizeReshape(VertData v_in) : TARGET
 
 	float4 rgba = image.Sample(linear_clamp_sampler, uv);
 	return float4(rgba.rgb * multiplier, rgba.a);
+}
+
+float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
+{
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+
+	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y) {
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	}
+
+	src_px = ApplyAllReshaping(src_px);
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	}
+
+	float4 orig = image.Sample(linear_clamp_sampler, uv);
+	float3 rgb = orig.rgb;
+	float skin_m = ComputeSkinMask(src_px);
+
+	// 1. Multiscale edge-preserving skin smoothing + detail preservation
+	if (b_flags.x > 0.5 && skin_m > 0.005) {
+		float2 roi_uv = clamp((src_px - b_roi_px.xy) / max(b_roi_px.zw, float2(1.0, 1.0)), 0.0, 1.0);
+		float3 fine_b = beauty_fine_image.Sample(linear_clamp_sampler, roi_uv).rgb;
+		float3 coarse_b = beauty_coarse_image.Sample(linear_clamp_sampler, roi_uv).rgb;
+
+		float3 fine_detail = rgb - fine_b;
+		float3 med_detail = fine_b - coarse_b;
+
+		float smooth_s = b_tex_p.x;
+		float detail_keep = b_tex_p.y;
+		float blemish_s = b_tex_p.z;
+		float even_s = b_tex_p.w;
+
+		float med_keep = saturate(1.0 - max(smooth_s * 0.70, blemish_s * 0.90));
+		float fine_keep = lerp(1.0 - smooth_s * 0.85, 1.0, detail_keep);
+
+		float3 retouched = coarse_b + med_keep * med_detail + fine_keep * fine_detail;
+		if (even_s > 0.005) {
+			float luma_c = dot(coarse_b, float3(0.2126, 0.7152, 0.0722));
+			float luma_r = dot(retouched, float3(0.2126, 0.7152, 0.0722));
+			float3 even_rgb = retouched * (lerp(luma_r, luma_c, 0.45 * even_s) / max(luma_r, 0.001));
+			retouched = lerp(retouched, even_rgb, even_s * 0.65);
+		}
+		float mix_w = saturate(skin_m * max(smooth_s, max(blemish_s, even_s)));
+		rgb = lerp(rgb, max(retouched, 0.0), mix_w);
+	}
+
+	// 2. Localized skin tone, lighting & highlight softening
+	if (b_flags.y > 0.5 && skin_m > 0.005) {
+		float bright = b_col_p.x;
+		float warmth = b_col_p.y;
+		float sat = b_col_p.z;
+		float shine = b_col_p.w;
+
+		float3 c = rgb;
+		if (abs(bright) > 0.005) {
+			float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+			float roll = 1.0 - smoothstep(0.65, 1.0, luma);
+			c = max(c + c * (bright * 0.28 * roll) + bright * 0.03 * roll, 0.0);
+		}
+		if (abs(warmth) > 0.005) {
+			c.r = max(c.r * (1.0 + 0.12 * warmth), 0.0);
+			c.b = max(c.b * (1.0 - 0.12 * warmth), 0.0);
+		}
+		if (abs(sat) > 0.005) {
+			float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+			c = max(lerp(float3(luma, luma, luma), c, 1.0 + 0.40 * sat), 0.0);
+		}
+		if (shine > 0.005) {
+			float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+			float hi = smoothstep(0.50, 0.95, luma);
+			c = c * (1.0 - 0.26 * shine * hi);
+		}
+		rgb = lerp(rgb, c, skin_m);
+	}
+
+	// 3. Localized under-eye, eye brightening & conservative teeth whitening
+	if (b_flags.z > 0.5) {
+		float2 fu = b_face_uv.xy;
+		float2 fv = b_face_uv.zw;
+
+		if (b_ret_p.x > 0.005) {
+			float ue_r = EllipseMask(src_px, b_ue_r_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.25);
+			float ue_l = EllipseMask(src_px, b_ue_l_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.25);
+			float ue = saturate(max(ue_r, ue_l) * (1.0 - EllipseMask(src_px, b_ex_reye_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.45)) *
+			                    (1.0 - EllipseMask(src_px, b_ex_leye_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.45)));
+			float lift = b_ret_p.x * 0.22 * ue;
+			rgb = rgb + rgb * lift + lift * 0.03;
+		}
+
+		if (b_ret_p.y > 0.005) {
+			float eb_r = EllipseMask(src_px, b_eb_r_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.35);
+			float eb_l = EllipseMask(src_px, b_eb_l_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.35);
+			float eb = max(eb_r, eb_l);
+			float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+			float sclera_lik = smoothstep(0.18, 0.55, luma);
+			rgb = rgb + rgb * (b_ret_p.y * 0.28 * eb * sclera_lik);
+		}
+
+		if (b_ret_p.z > 0.005 && b_teeth_st.x > 0.01) {
+			float tm = EllipseMask(src_px, b_teeth_cr, fu, fv, 0.30) * b_teeth_st.x;
+			float max_c = max(rgb.r, max(rgb.g, rgb.b));
+			float min_c = min(rgb.r, min(rgb.g, rgb.b));
+			float chroma = max_c - min_c;
+			float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+			// Conservative tooth likelihood: bright enough, low saturation (not red lips/tongue)
+			float tooth_lik = smoothstep(0.16, 0.45, luma) * (1.0 - smoothstep(0.12, 0.32, chroma));
+			float tw = saturate(tm * tooth_lik * b_ret_p.z);
+			float3 whitened = lerp(rgb, float3(luma, luma, luma) * 1.18 + 0.04, 0.65);
+			rgb = lerp(rgb, min(whitened, float3(0.96, 0.96, 0.96)), tw);
+		}
+	}
+
+	return float4(saturate(rgb) * multiplier, orig.a);
+}
+
+float4 PSBeautyMaskPreview(VertData v_in) : TARGET
+{
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+
+	float4 orig = image.Sample(linear_clamp_sampler, uv);
+	float skin = ComputeSkinMask(src_px);
+	float2 fu = b_face_uv.xy;
+	float2 fv = b_face_uv.zw;
+	float ue = max(EllipseMask(src_px, b_ue_r_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.25),
+	               EllipseMask(src_px, b_ue_l_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.25));
+	float excl = max(EllipseMask(src_px, b_ex_reye_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.45),
+	                 max(EllipseMask(src_px, b_ex_leye_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.45),
+	                     EllipseMask(src_px, b_ex_mouth_cr, fu, fv, 0.50)));
+	float3 tint = orig.rgb * 0.55 + float3(0.45 * excl, 0.45 * skin, 0.45 * ue);
+	return float4(tint * multiplier, orig.a);
 }
 
 technique Draw
@@ -165,5 +422,23 @@ technique DrawReshape
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSStabilizeReshape(v_in);
+	}
+}
+
+technique DrawReshapeBeauty
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSStabilizeReshapeBeauty(v_in);
+	}
+}
+
+technique DrawBeautyMaskPreview
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBeautyMaskPreview(v_in);
 	}
 }

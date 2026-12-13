@@ -108,3 +108,30 @@ These controls (`multi_person`, `target_selection`, `max_tracked_people`) are pr
 | **Face Width (%)** | `fx_face_width` | `-100% to +100%` | `0%` | Combined cheek + lower-face slimming/widening |
 | **Cheek Width (%)** | `fx_cheek_width` | `-100% to +100%` | `0%` | Upper/mid-cheek contour adjustment |
 | **Lower Face Width (%)** | `fx_lower_face_width` | `-100% to +100%` | `0%` | Jaw contour adjustment (speech-attenuated) |
+| **Reshaping Preset** | `fx_reshape_preset` | `Neutral`, `Natural`, `Subtle`, `Enhanced`, `Cartoon`, `Custom` | `Neutral` | Independent of Stabilization and Beauty presets |
+| **Eye Spacing / Vertical (%)** | `fx_eye_spacing`, `fx_eye_vertical` | `-100% to +100%` | `0%` | Local eye horizontal/vertical positioning |
+| **Eye Width / Height / Tilt (%)** | `fx_eye_width`, `fx_eye_height`, `fx_eye_tilt` | `-100% to +100%` | `0%` | Anisotropic eye shape and bounded ±8° tilt |
+| **Cheekbone Width (%)** | `fx_cheekbone_width` | `-100% to +100%` | `0%` | Upper/mid-cheek contour adjustment |
+| **Jaw Width / Jaw Shape (%)** | `fx_jaw_width`, `fx_jaw_shape` | `-100% to +100%` | `0%` | Lower jaw contour width and angularity |
+| **Chin Length / Chin Width (%)** | `fx_chin_length`, `fx_chin_width` | `-100% to +100%` | `0%` | Vertical chin length and horizontal chin width |
+| **Lip Size / Thickness / Mouth Width (%)** | `fx_lip_size`, `fx_lip_thickness`, `fx_mouth_width` | `-100% to +100%` | `0%` | Mouth-opening-attenuated lip & mouth reshaping |
+
+---
+
+## 8. Beauty & Retouching (FX5)
+
+| UI Label | Internal Key | Range / Options | Factory Default | Notes |
+|---|---|---|---|---|
+| **Enable Beauty** | `beauty_enabled` | Checkbox (`bool`) | `false` | Disabled by default; bypasses beauty passes when off |
+| **Beauty Preset** | `beauty_preset` | `Neutral`, `Natural`, `Studio`, `Glamour`, `Soft Focus`, `Custom` | `Neutral` | Independent of Stabilization and Reshaping presets |
+| **Processing Quality** | `beauty_quality` | `Performance` (`256`), `Balanced` (`384`), `High` (`512`) | `Balanced` | Controls persistent `GS_RGBA16F` ROI resolution |
+| **Master Beauty Strength (%)** | `beauty_master_strength` | `0–100%` | `100%` | Global multiplier for all beauty sliders |
+| **Skin Smoothing (%)** | `beauty_skin_smoothing` | `0–100%` | `0%` | Multiscale edge-preserving bilateral smoothing |
+| **Detail Preservation (%)** | `beauty_detail_preservation` | `0–100%` | `100%` | Fine skin-texture retention |
+| **Blemish / Texture Softening (%)** | `beauty_blemish_softening` | `0–100%` | `0%` | Medium-frequency irregularity attenuation |
+| **Skin Brightness / Warmth / Saturation (%)** | `beauty_skin_brightness`, `beauty_skin_warmth`, `beauty_skin_saturation` | `-100% to +100%` | `0%` | Localized skin-mask tonal adjustments (skips smoothing passes when smoothing is 0%) |
+| **Tone Evenness (%)** | `beauty_tone_evenness` | `0–100%` | `0%` | Broad tonal uniformity within skin mask |
+| **Under-Eye Correction (%)** | `beauty_under_eye` | `0–100%` | `0%` | Feathered under-eye lift excluding eyelashes |
+| **Highlight Softening / Shine (%)** | `beauty_shine_reduction` | `0–100%` | `0%` | Localized highlight compression |
+| **Eye Brightening (%)** | `beauty_eye_brightening` | `0–100%` | `0%` | Conservative inner-eye sclera lift |
+| **Teeth Whitening (%)** | `beauty_teeth_whitening` | `0–100%` | `0%` | Conservative low-chroma whitening (active only when mouth is open) |

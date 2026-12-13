@@ -53,12 +53,38 @@ void sanitize_settings(FilterSettings& s) {
   s.fx_eye_size = sanitize_float(s.fx_eye_size, 0.0f, -1.0f, 1.0f);
   s.fx_eye_left_size = sanitize_float(s.fx_eye_left_size, 0.0f, -1.0f, 1.0f);
   s.fx_eye_right_size = sanitize_float(s.fx_eye_right_size, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_spacing = sanitize_float(s.fx_eye_spacing, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_vertical = sanitize_float(s.fx_eye_vertical, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_width = sanitize_float(s.fx_eye_width, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_height = sanitize_float(s.fx_eye_height, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_tilt = sanitize_float(s.fx_eye_tilt, 0.0f, -1.0f, 1.0f);
   s.fx_nose_size = sanitize_float(s.fx_nose_size, 0.0f, -1.0f, 1.0f);
   s.fx_nose_width = sanitize_float(s.fx_nose_width, 0.0f, -1.0f, 1.0f);
   s.fx_nose_length = sanitize_float(s.fx_nose_length, 0.0f, -1.0f, 1.0f);
   s.fx_face_width = sanitize_float(s.fx_face_width, 0.0f, -1.0f, 1.0f);
   s.fx_cheek_width = sanitize_float(s.fx_cheek_width, 0.0f, -1.0f, 1.0f);
   s.fx_lower_face_width = sanitize_float(s.fx_lower_face_width, 0.0f, -1.0f, 1.0f);
+  s.fx_jaw_width = sanitize_float(s.fx_jaw_width, 0.0f, -1.0f, 1.0f);
+  s.fx_jaw_shape = sanitize_float(s.fx_jaw_shape, 0.0f, -1.0f, 1.0f);
+  s.fx_chin_length = sanitize_float(s.fx_chin_length, 0.0f, -1.0f, 1.0f);
+  s.fx_chin_width = sanitize_float(s.fx_chin_width, 0.0f, -1.0f, 1.0f);
+  s.fx_lip_size = sanitize_float(s.fx_lip_size, 0.0f, -1.0f, 1.0f);
+  s.fx_lip_thickness = sanitize_float(s.fx_lip_thickness, 0.0f, -1.0f, 1.0f);
+  s.fx_mouth_width = sanitize_float(s.fx_mouth_width, 0.0f, -1.0f, 1.0f);
+  s.fx_cheekbone_width = sanitize_float(s.fx_cheekbone_width, 0.0f, -1.0f, 1.0f);
+
+  s.beauty_master_strength = sanitize_float(s.beauty_master_strength, 1.0f, 0.0f, 1.0f);
+  s.beauty_skin_smoothing = sanitize_float(s.beauty_skin_smoothing, 0.0f, 0.0f, 1.0f);
+  s.beauty_detail_preservation = sanitize_float(s.beauty_detail_preservation, 1.0f, 0.0f, 1.0f);
+  s.beauty_blemish_softening = sanitize_float(s.beauty_blemish_softening, 0.0f, 0.0f, 1.0f);
+  s.beauty_skin_brightness = sanitize_float(s.beauty_skin_brightness, 0.0f, -1.0f, 1.0f);
+  s.beauty_skin_warmth = sanitize_float(s.beauty_skin_warmth, 0.0f, -1.0f, 1.0f);
+  s.beauty_skin_saturation = sanitize_float(s.beauty_skin_saturation, 0.0f, -1.0f, 1.0f);
+  s.beauty_tone_evenness = sanitize_float(s.beauty_tone_evenness, 0.0f, 0.0f, 1.0f);
+  s.beauty_under_eye = sanitize_float(s.beauty_under_eye, 0.0f, 0.0f, 1.0f);
+  s.beauty_shine_reduction = sanitize_float(s.beauty_shine_reduction, 0.0f, 0.0f, 1.0f);
+  s.beauty_eye_brightening = sanitize_float(s.beauty_eye_brightening, 0.0f, 0.0f, 1.0f);
+  s.beauty_teeth_whitening = sanitize_float(s.beauty_teeth_whitening, 0.0f, 0.0f, 1.0f);
 
   s.max_tracked_people = sanitize_int(s.max_tracked_people, 2, 8);
   s.speaker_confirmation_ms = sanitize_int(s.speaker_confirmation_ms, 50, 5000);
@@ -202,6 +228,7 @@ const char* to_string(DiagnosticMode v) {
     case DiagnosticMode::ForcedTranslation200Px: return "forced_translation_200px";
     case DiagnosticMode::LandmarkOverlay: return "landmark_overlay";
     case DiagnosticMode::AnchorOverlay: return "anchor_overlay";
+    case DiagnosticMode::BeautyMaskPreview: return "beauty_mask_preview";
   }
   return "full_stabilization";
 }
@@ -236,6 +263,39 @@ const char* to_string(StabilizationGeometry v) {
     case StabilizationGeometry::FullFaceExperimental: return "full_face_experimental";
   }
   return "rigid_10";
+}
+
+const char* to_string(ReshapingPreset v) {
+  switch (v) {
+    case ReshapingPreset::Neutral: return "neutral";
+    case ReshapingPreset::Natural: return "natural";
+    case ReshapingPreset::Subtle: return "subtle";
+    case ReshapingPreset::Enhanced: return "enhanced";
+    case ReshapingPreset::Cartoon: return "cartoon";
+    case ReshapingPreset::Custom: return "custom";
+  }
+  return "neutral";
+}
+
+const char* to_string(BeautyPreset v) {
+  switch (v) {
+    case BeautyPreset::Neutral: return "neutral";
+    case BeautyPreset::Natural: return "natural";
+    case BeautyPreset::Studio: return "studio";
+    case BeautyPreset::Glamour: return "glamour";
+    case BeautyPreset::SoftFocus: return "soft_focus";
+    case BeautyPreset::Custom: return "custom";
+  }
+  return "neutral";
+}
+
+const char* to_string(BeautyQuality v) {
+  switch (v) {
+    case BeautyQuality::Performance: return "performance";
+    case BeautyQuality::Balanced: return "balanced";
+    case BeautyQuality::High: return "high";
+  }
+  return "balanced";
 }
 
 float position_smoothing_to_min_cutoff_hz(float pct) {
@@ -338,6 +398,7 @@ DiagnosticMode parse_diagnostic_mode(std::string_view str) {
   if (str == "forced_translation_200px") return DiagnosticMode::ForcedTranslation200Px;
   if (str == "landmark_overlay") return DiagnosticMode::LandmarkOverlay;
   if (str == "anchor_overlay") return DiagnosticMode::AnchorOverlay;
+  if (str == "beauty_mask_preview") return DiagnosticMode::BeautyMaskPreview;
   return DiagnosticMode::FullStabilization;
 }
 
@@ -362,6 +423,30 @@ StabilizationGeometry parse_stabilization_geometry(std::string_view str) {
   if (str == "adaptive_full_face") return StabilizationGeometry::AdaptiveFullFace;
   if (str == "full_face_experimental") return StabilizationGeometry::FullFaceExperimental;
   return StabilizationGeometry::Rigid10;
+}
+
+ReshapingPreset parse_reshaping_preset(std::string_view str) {
+  if (str == "natural") return ReshapingPreset::Natural;
+  if (str == "subtle") return ReshapingPreset::Subtle;
+  if (str == "enhanced") return ReshapingPreset::Enhanced;
+  if (str == "cartoon") return ReshapingPreset::Cartoon;
+  if (str == "custom") return ReshapingPreset::Custom;
+  return ReshapingPreset::Neutral;
+}
+
+BeautyPreset parse_beauty_preset(std::string_view str) {
+  if (str == "natural") return BeautyPreset::Natural;
+  if (str == "studio") return BeautyPreset::Studio;
+  if (str == "glamour") return BeautyPreset::Glamour;
+  if (str == "soft_focus") return BeautyPreset::SoftFocus;
+  if (str == "custom") return BeautyPreset::Custom;
+  return BeautyPreset::Neutral;
+}
+
+BeautyQuality parse_beauty_quality(std::string_view str) {
+  if (str == "performance") return BeautyQuality::Performance;
+  if (str == "high") return BeautyQuality::High;
+  return BeautyQuality::Balanced;
 }
 
 std::string_view normalize_legacy_setting_key(std::string_view key) {
