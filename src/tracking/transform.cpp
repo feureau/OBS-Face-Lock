@@ -80,9 +80,11 @@ Transform compute_transform(uint32_t source_w,
     if (settings.lock_position) {
       target = {settings.target_x * Ow, settings.target_y * Oh};
     } else {
-      // Scale/roll only: pivot around the baseline manually zoomed anchor location.
+      // Scale/roll only: pivot around the baseline manually zoomed anchor location
+      // (mirrored horizontally around output center if mirror_horizontal is enabled).
+      const float dx = b * z * (effective_anchor.x - Icenter.x);
       target = {
-          Ocenter.x + b * z * (effective_anchor.x - Icenter.x),
+          Ocenter.x + (settings.mirror_horizontal ? -dx : dx),
           Ocenter.y + b * z * (effective_anchor.y - Icenter.y),
       };
     }
@@ -99,6 +101,7 @@ Transform compute_transform(uint32_t source_w,
   edge_in.zoom = z;
   edge_in.scale_correction = c;
   edge_in.theta_rad = theta;
+  edge_in.mirror_horizontal = settings.mirror_horizontal;
   edge_in.edge_handling = settings.edge_handling;
 
   const EdgeSolveResult solved = solve_edge_handling(edge_in);

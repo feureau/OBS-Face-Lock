@@ -286,7 +286,38 @@ bool run_srgb_shader_preservation_tests(ID3D11Device* device, ID3D11DeviceContex
     return false;
   }
 
-  std::cout << "[PASS] sRGB grayscale/RGB/alpha preservation & +200px forced shift\n";
+  // 3. Horizontal mirroring of asymmetric ramp + color bars + alpha (1x identity around center)
+  FilterSettings s_mir{};
+  s_mir.lock_position = false;
+  s_mir.mirror_horizontal = true;
+  const Transform t_mir = compute_baseline_transform(W, H, W, H, s_mir);
+  ShaderCB mir_cb{{static_cast<float>(W), static_cast<float>(H)},
+                  {static_cast<float>(W), static_cast<float>(H)},
+                  {t_mir.inv_linear.m00, t_mir.inv_linear.m01},
+                  {t_mir.inv_linear.m10, t_mir.inv_linear.m11},
+                  {t_mir.inv_offset.x, t_mir.inv_offset.y},
+                  0.0f, 1.0f};
+  std::vector<uint8_t> out_mir;
+  render_and_readback(mir_cb, out_mir);
+  int mir_max_diff = 0;
+  for (uint32_t y = 0; y < H; ++y) {
+    for (uint32_t x = 0; x < W; ++x) {
+      const size_t dst_i = (static_cast<size_t>(y) * W + x) * 4;
+      const size_t src_i = (static_cast<size_t>(y) * W + (W - 1 - x)) * 4;
+      for (int c = 0; c < 4; ++c) {
+        mir_max_diff = std::max(mir_max_diff,
+                                std::abs(static_cast<int>(out_mir[dst_i + c]) -
+                                         static_cast<int>(src_pixels[src_i + c])));
+      }
+    }
+  }
+  if (mir_max_diff > 2) {
+    std::cerr << "[FAIL] Mirrored asymmetric color/alpha mismatch: " << mir_max_diff << " LSB\n";
+    return false;
+  }
+
+  std::cout << "[PASS] sRGB grayscale/RGB/alpha preservation, +200px shift & horizontal mirror (max diff="
+            << mir_max_diff << " LSB)\n";
   return true;
 }
 
@@ -389,6 +420,22 @@ bool run_landmark_test(const MaxineSdkLoader& loader,
       std::cout << "[PASS] " << landmark_count << "-pt anchor=(" << geom.anchor_px.x << ","
                 << geom.anchor_px.y << ") anchor_conf=" << geom.anchor_confidence
                 << " -> centered=(" << mapped_x << "," << mapped_y << ")\n";
+
+      // Verify mirrored transform keeps anchor pinned to centered and off-center targets
+      FilterSettings s_mir{};
+      s_mir.mirror_horizontal = true;
+      s_mir.target_x = 0.30f;
+      s_mir.target_y = 0.60f;
+      const Transform xform_mir = compute_transform(src_w, src_h, src_w, src_h, s_mir,
+                                                    geom.anchor_px, true, 1.0f, false, 0.0f, false);
+      const float mx = xform_mir.linear.m00 * geom.anchor_px.x +
+                       xform_mir.linear.m01 * geom.anchor_px.y + xform_mir.translation.x;
+      const float my = xform_mir.linear.m10 * geom.anchor_px.x +
+                       xform_mir.linear.m11 * geom.anchor_px.y + xform_mir.translation.y;
+      if (std::abs(mx - 0.30f * src_w) > 0.05f || std::abs(my - 0.60f * src_h) > 0.05f) {
+        std::cerr << "[FAIL] Mirrored off-center anchor mismatch\n";
+        return false;
+      }
     }
   }
   return true;
@@ -427,6 +474,142 @@ bool run_blank_frame_failure_test(ID3D11Device* device, const MaxineSdkLoader& l
     return false;
   }
   std::cout << "[PASS] Blank frame gracefully reported no valid face (quality=" << sample.quality << ")\n";
+  return true;
+}
+
+bool run_landmark_model_switch_test(const MaxineSdkLoader& loader,
+                                    ID3D11Texture2D* tex,
+                                    uint32_t w,
+                                    uint32_t h) {
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  std::string err;
+
+  const int sequence[3] = {68, 126, 68};
+  Vec2 first_anchor{};
+  for (int step = 0; step < 3; ++step) {
+    const int req_lm = sequence[step];
+    if (!tracker.ensure_initialized(loader, req_lm, false, &err)) {
+      std::cerr << "[FAIL] Model switch step " << step << " (" << req_lm
+                << "-pt) init failed: " << err << "\n";
+      return false;
+    }
+    if (!interop.transfer_texture_to_bgr(loader, tex, w, h, tracker.stream(), &err)) {
+      std::cerr << "[FAIL] Model switch step " << step << " interop failed: " << err << "\n";
+      return false;
+    }
+    FaceSample sample{};
+    const FrameKey fk{static_cast<uint64_t>(step + 1), 1, w, h};
+    if (!tracker.run(interop.bgr_image(), w, h, fk, step * 16'666'667LL, sample, &err)) {
+      std::cerr << "[FAIL] Model switch step " << step << " run failed: " << err << "\n";
+      return false;
+    }
+    if (!sample.valid || sample.landmarks_px.size() != static_cast<size_t>(req_lm)) {
+      std::cerr << "[FAIL] Model switch step " << step << " expected " << req_lm
+                << " landmarks, got " << sample.landmarks_px.size() << "\n";
+      return false;
+    }
+    const Geometry geom = extract_face_geometry(sample, TrackingAnchor::WeightedLandmarks, 0.15f);
+    if (!geom.valid || !geom.position_valid || !std::isfinite(geom.anchor_px.x) ||
+        !std::isfinite(geom.anchor_px.y) || !std::isfinite(geom.size_px) ||
+        !std::isfinite(geom.roll_rad)) {
+      std::cerr << "[FAIL] Model switch step " << step << " invalid geometry\n";
+      return false;
+    }
+    if (step == 0) {
+      first_anchor = geom.anchor_px;
+    } else if (step == 1) {
+      const float dx = std::abs(geom.anchor_px.x - first_anchor.x);
+      const float dy = std::abs(geom.anchor_px.y - first_anchor.y);
+      if (dx > 12.0f || dy > 12.0f) {
+        std::cerr << "[FAIL] Model switch 68->126 anchor diverged by (" << dx << "," << dy << ") px\n";
+        return false;
+      }
+    }
+  }
+  tracker.release();
+  std::cout << "[PASS] Live single-tracker model switch 68 -> 126 -> 68 succeeded\n";
+  return true;
+}
+
+bool run_all_sample_images_geometry_benchmark(ID3D11Device* device, const MaxineSdkLoader& loader) {
+  const std::filesystem::path res_dir =
+      std::filesystem::path(FACE_LOCK_SOURCE_DIR) / "third_party" / "maxine" / "resources";
+  constexpr std::array<const char*, 7> kImages = {
+      "ar_001.png", "ar_002.png", "ar_003.png", "ar_004.png", "ar_005.png", "ar_006.png", "ar_007.png"};
+  constexpr std::array<StabilizationGeometry, 4> kModes = {
+      StabilizationGeometry::Rigid10,
+      StabilizationGeometry::ExtendedRigid,
+      StabilizationGeometry::AdaptiveFullFace,
+      StabilizationGeometry::FullFaceExperimental,
+  };
+
+  std::cout << "\n[GPU_BENCH] === Real Image Geometry Benchmark (ar_001..ar_007, 68-pt & 126-pt) ===\n";
+  for (int lm : {68, 126}) {
+    LandmarkTracker tracker;
+    D3D11CudaInterop interop;
+    std::string err;
+    if (!tracker.ensure_initialized(loader, lm, false, &err)) {
+      std::cerr << "[FAIL] Benchmark init(" << lm << ") failed: " << err << "\n";
+      return false;
+    }
+
+    uint64_t tick = 1;
+    for (const char* name : kImages) {
+      const auto img_path = res_dir / name;
+      uint32_t iw = 0, ih = 0;
+      std::vector<uint8_t> px;
+      if (!load_png_bgra(img_path.wstring(), iw, ih, px)) continue;
+
+      D3D11_TEXTURE2D_DESC desc{};
+      desc.Width = iw;
+      desc.Height = ih;
+      desc.MipLevels = 1;
+      desc.ArraySize = 1;
+      desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      desc.SampleDesc.Count = 1;
+      desc.Usage = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+      D3D11_SUBRESOURCE_DATA init_data{px.data(), iw * 4, 0};
+      ComPtr<ID3D11Texture2D> itex;
+      if (FAILED(device->CreateTexture2D(&desc, &init_data, &itex))) continue;
+      if (!interop.transfer_texture_to_bgr(loader, itex.Get(), iw, ih, tracker.stream(), &err)) continue;
+
+      const auto t0 = std::chrono::steady_clock::now();
+      FaceSample sample{};
+      if (!tracker.run(interop.bgr_image(), iw, ih, {1, tick++, iw, ih}, 0, sample, &err) ||
+          !sample.valid) {
+        std::cout << "[GPU_BENCH] " << lm << "-pt " << name << ": no face detected\n";
+        continue;
+      }
+      const double infer_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+      float rigid_size = 0.0f;
+      Vec2 rigid_anchor{};
+      for (auto mode : kModes) {
+        const Geometry g = extract_face_geometry(sample, TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+        if (!g.valid) {
+          std::cerr << "[FAIL] " << lm << "-pt " << name << " mode=" << to_string(mode) << " invalid\n";
+          return false;
+        }
+        if (mode == StabilizationGeometry::Rigid10) {
+          rigid_size = g.size_px;
+          rigid_anchor = g.anchor_px;
+        }
+        const float scl_diff_pct =
+            (rigid_size > 1.0f) ? (std::abs(g.size_px - rigid_size) / rigid_size * 100.0f) : 0.0f;
+        const float anc_diff_px = std::hypot(g.anchor_px.x - rigid_anchor.x, g.anchor_px.y - rigid_anchor.y);
+        std::cout << "[GPU_BENCH] " << lm << "-pt " << name << " " << to_string(mode)
+                  << " infer=" << infer_ms << "ms geom=" << (g.geometry_ms * 1000.0) << "us"
+                  << " val=" << g.valid_landmarks << " eff=" << g.effective_landmarks
+                  << " rej=" << g.rejected_landmarks
+                  << " res=" << g.fitting_residual
+                  << " scl_diff=" << scl_diff_pct << "% anc_diff=" << anc_diff_px << "px\n";
+      }
+    }
+    tracker.release();
+  }
   return true;
 }
 
@@ -495,6 +678,8 @@ int main() {
   const bool ok_typeless = run_typeless_rejection_test(device.Get(), loader);
   const bool ok68 = run_landmark_test(loader, tex.Get(), w, h, w, h, 68);
   const bool ok126 = run_landmark_test(loader, tex.Get(), w, h, w, h, 126);
+  const bool ok_switch = run_landmark_model_switch_test(loader, tex.Get(), w, h);
+  const bool ok_bench = run_all_sample_images_geometry_benchmark(device.Get(), loader);
   const bool ok_blank = run_blank_frame_failure_test(device.Get(), loader);
 
   tex.Reset();
@@ -502,7 +687,7 @@ int main() {
   device.Reset();
   CoUninitialize();
 
-  if (!ok_srgb || !ok_typeless || !ok68 || !ok126 || !ok_blank) {
+  if (!ok_srgb || !ok_typeless || !ok68 || !ok126 || !ok_switch || !ok_bench || !ok_blank) {
     return 1;
   }
   std::cout << "ALL GPU REGRESSION TESTS PASSED.\n";

@@ -208,12 +208,23 @@ const char* to_string(SmoothingAlgorithm v) {
 const char* to_string(StabilizationPreset v) {
   switch (v) {
     case StabilizationPreset::HardLock: return "hard_lock";
+    case StabilizationPreset::ResponsiveLock: return "responsive_lock";
     case StabilizationPreset::BalancedLock: return "balanced_lock";
     case StabilizationPreset::StableLock: return "stable_lock";
     case StabilizationPreset::SmoothFollow: return "smooth_follow";
     case StabilizationPreset::Custom: return "custom";
   }
   return "hard_lock";
+}
+
+const char* to_string(StabilizationGeometry v) {
+  switch (v) {
+    case StabilizationGeometry::Rigid10: return "rigid_10";
+    case StabilizationGeometry::ExtendedRigid: return "extended_rigid";
+    case StabilizationGeometry::AdaptiveFullFace: return "adaptive_full_face";
+    case StabilizationGeometry::FullFaceExperimental: return "full_face_experimental";
+  }
+  return "rigid_10";
 }
 
 float position_smoothing_to_min_cutoff_hz(float pct) {
@@ -327,11 +338,19 @@ SmoothingAlgorithm parse_smoothing_algorithm(std::string_view str) {
 }
 
 StabilizationPreset parse_stabilization_preset(std::string_view str) {
+  if (str == "responsive_lock") return StabilizationPreset::ResponsiveLock;
   if (str == "balanced_lock") return StabilizationPreset::BalancedLock;
   if (str == "stable_lock") return StabilizationPreset::StableLock;
   if (str == "smooth_follow") return StabilizationPreset::SmoothFollow;
   if (str == "custom") return StabilizationPreset::Custom;
   return StabilizationPreset::HardLock;
+}
+
+StabilizationGeometry parse_stabilization_geometry(std::string_view str) {
+  if (str == "extended_rigid") return StabilizationGeometry::ExtendedRigid;
+  if (str == "adaptive_full_face") return StabilizationGeometry::AdaptiveFullFace;
+  if (str == "full_face_experimental") return StabilizationGeometry::FullFaceExperimental;
+  return StabilizationGeometry::Rigid10;
 }
 
 std::string_view normalize_legacy_setting_key(std::string_view key) {

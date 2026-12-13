@@ -28,8 +28,11 @@ std::pair<uint32_t, uint32_t> compute_inference_dimensions(uint32_t src_w,
 // Extracts pose-aware rigid facial anchor, pose-independent apparent face height,
 // and in-plane roll with independent confidence & validity flags.
 // Supports 68-point and 126-point topologies from NVIDIA AR SDK FeatureVertexName.cpp.
-Geometry extract_face_geometry(const FaceSample& sample,
-                               TrackingAnchor anchor_mode,
-                               float min_avg_confidence = 0.15f);
+Geometry extract_face_geometry(
+    const FaceSample& sample,
+    TrackingAnchor anchor_mode,
+    float min_avg_confidence = 0.15f,
+    StabilizationGeometry geometry_mode = StabilizationGeometry::Rigid10,
+    bool compute_landmark_weights = true);
 
 } // namespace face_lock

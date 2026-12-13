@@ -27,4 +27,11 @@
   - Position: `6.0 * (0.10 / 6.0)^p` (`20% → 2.65 Hz`, `40% → 1.17 Hz`, `85% → 0.19 Hz`)
   - Scale / Roll: `5.0 * (0.08 / 5.0)^p` (`60% → 0.42 Hz`, `65% → 0.34 Hz`, `85% → 0.15 Hz`)
 - **Responsiveness `r ∈ [0..1]` → Beta:** `beta_pos = 1.5 * r²` (diagonal-normalized), `beta_scale = 0.5 * r²` (log-scale), `beta_rot = 0.5 * r²` (radians).
-- **Presets:** `Hard Lock` (0/0/0/100%, Off), `Balanced Lock` (20/65/60/85%, On), `Stable Lock` (40/85/85/75%, On), `Smooth Follow` (85/90/90/35%, On), `Custom`. Presets never alter zoom, target, edge handling, or lock toggles.
+- **Presets:** `Hard Lock` (0/0/0/100%, Off), `Responsive Lock` (20/65/60/100%, On + confidence-gated `responsive_motion_boost` with 20 ms attack / 180 ms release, `d_cutoff=2.0 Hz`), `Balanced Lock` (20/65/60/85%, On), `Stable Lock` (40/85/85/75%, On), `Smooth Follow` (85/90/90/35%, On), `Custom`. Presets never alter zoom, target, `mirror_horizontal`, edge handling, or lock toggles.
+
+## 4. Output Mirroring (`mirror_horizontal`)
+
+- **Default:** `false` (checkbox `Mirror horizontally` under Framing & Output).
+- **Output-space composition:** Reflection is composed directly into the final affine linear matrix `M` (`sx = -scale` in `edge-solver.cpp`), keeping all Maxine inference, landmark coordinates, pose estimation, smoothing, and reference calibration in the original unmirrored source space.
+- When `lock_position` is enabled, reflection pivots around the configured `target_x * Ow` so the face remains pinned at the target; when `lock_position` is disabled, reflection pivots around the output horizontal center.
+- `Clamp to source` solves exact 4-corner inverse bounds using the mirrored linear matrix without auto-zoom.

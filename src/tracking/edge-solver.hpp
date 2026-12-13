@@ -18,6 +18,7 @@ struct EdgeSolveInput {
   float zoom = 1.0f;
   float scale_correction = 1.0f;
   float theta_rad = 0.0f;
+  bool mirror_horizontal = false;
   EdgeHandling edge_handling = EdgeHandling::Transparent;
 };
 

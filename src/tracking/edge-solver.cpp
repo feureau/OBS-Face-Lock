@@ -7,10 +7,11 @@
 namespace face_lock {
 namespace {
 
-Mat2 make_linear(float scale, float theta_rad) {
+Mat2 make_linear(float scale, float theta_rad, bool mirror_horizontal) {
   const float c = std::cos(theta_rad);
   const float s = std::sin(theta_rad);
-  return {scale * c, -scale * s, scale * s, scale * c};
+  const float sx = mirror_horizontal ? -scale : scale;
+  return {sx * c, -sx * s, scale * s, scale * c};
 }
 
 Mat2 invert_mat2(const Mat2& m) {
@@ -71,7 +72,7 @@ EdgeSolveResult solve_edge_handling(const EdgeSolveInput& in) {
   const float Oh = static_cast<float>(in.output_height);
 
   const float s_desired = in.base_scale * in.zoom * in.scale_correction;
-  const Mat2 M_desired = make_linear(s_desired, in.theta_rad);
+  const Mat2 M_desired = make_linear(s_desired, in.theta_rad, in.mirror_horizontal);
   const Vec2 ma = mul(M_desired, in.anchor_px);
   const Vec2 D_desired = {in.target_px.x - ma.x, in.target_px.y - ma.y};
 
@@ -84,7 +85,7 @@ EdgeSolveResult solve_edge_handling(const EdgeSolveInput& in) {
   bool infeasible = false;
 
   auto test_feasible = [&](float c, float theta) -> bool {
-    const Mat2 M = make_linear(in.base_scale * in.zoom * c, theta);
+    const Mat2 M = make_linear(in.base_scale * in.zoom * c, theta, in.mirror_horizontal);
     const Mat2 B = invert_mat2(M);
     return compute_clamp_bounds(W, H, Ow, Oh, B).feasible();
   };
@@ -131,7 +132,7 @@ EdgeSolveResult solve_edge_handling(const EdgeSolveInput& in) {
   }
 
   const float s_used = in.base_scale * in.zoom * used_c;
-  const Mat2 M = make_linear(s_used, used_theta);
+  const Mat2 M = make_linear(s_used, used_theta, in.mirror_horizontal);
   const Mat2 B = invert_mat2(M);
   const BoundsInterval bounds = compute_clamp_bounds(W, H, Ow, Oh, B);
 

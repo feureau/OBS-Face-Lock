@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -58,6 +59,24 @@ struct FaceSample {
   bool valid = false;
 };
 
+enum class StabilizationGeometry : int {
+  Rigid10 = 0,
+  ExtendedRigid = 1,
+  AdaptiveFullFace = 2,
+  FullFaceExperimental = 3,
+};
+
+enum class LandmarkRegion : uint8_t {
+  NoseBridge = 0,
+  NoseBase = 1,
+  EyeCorners = 2,
+  Eyelids = 3,
+  Eyebrows = 4,
+  Mouth = 5,
+  JawContour = 6,
+  Count = 7,
+};
+
 struct Geometry {
   Vec2 anchor_px{};
   float size_px = 0.0f;
@@ -73,6 +92,15 @@ struct Geometry {
   bool position_valid = false;
   bool scale_valid = false;
   bool rotation_valid = false;
+
+  StabilizationGeometry geometry_mode = StabilizationGeometry::Rigid10;
+  uint32_t detected_landmarks = 0;
+  uint32_t valid_landmarks = 0;
+  float effective_landmarks = 0.0f;
+  uint32_t rejected_landmarks = 0;
+  std::array<float, 7> region_weights{};
+  std::vector<float> landmark_weights;
+  double geometry_ms = 0.0;
 };
 
 struct Transform {
@@ -172,10 +200,11 @@ enum class SmoothingAlgorithm : int {
 
 enum class StabilizationPreset : int {
   HardLock = 0,
-  BalancedLock = 1,
-  StableLock = 2,
-  SmoothFollow = 3,
-  Custom = 4,
+  ResponsiveLock = 1,
+  BalancedLock = 2,
+  StableLock = 3,
+  SmoothFollow = 4,
+  Custom = 5,
 };
 
 } // namespace face_lock

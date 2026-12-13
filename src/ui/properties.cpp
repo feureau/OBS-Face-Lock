@@ -29,38 +29,57 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
       obs_data_set_string(settings, "tracking_mode", "hard_lock");
       obs_data_set_string(settings, "smoothing_algorithm", "none");
       obs_data_set_bool(settings, "adaptive_smoothing", false);
+      obs_data_set_bool(settings, "responsive_motion_boost", false);
       obs_data_set_double(settings, "position_smoothing", 0.0);
       obs_data_set_double(settings, "scale_smoothing", 0.0);
       obs_data_set_double(settings, "rotation_smoothing", 0.0);
       obs_data_set_double(settings, "motion_responsiveness", 100.0);
+      obs_data_set_double(settings, "derivative_cutoff_hz", 1.0);
+    } else if (preset == StabilizationPreset::ResponsiveLock) {
+      obs_data_set_string(settings, "tracking_mode", "hard_lock");
+      obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
+      obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_bool(settings, "responsive_motion_boost", true);
+      obs_data_set_double(settings, "position_smoothing", 20.0);
+      obs_data_set_double(settings, "scale_smoothing", 65.0);
+      obs_data_set_double(settings, "rotation_smoothing", 60.0);
+      obs_data_set_double(settings, "motion_responsiveness", 100.0);
+      obs_data_set_double(settings, "derivative_cutoff_hz", 2.0);
     } else if (preset == StabilizationPreset::BalancedLock) {
       obs_data_set_string(settings, "tracking_mode", "hard_lock");
       obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
       obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_bool(settings, "responsive_motion_boost", false);
       obs_data_set_double(settings, "position_smoothing", 20.0);
       obs_data_set_double(settings, "scale_smoothing", 65.0);
       obs_data_set_double(settings, "rotation_smoothing", 60.0);
       obs_data_set_double(settings, "motion_responsiveness", 85.0);
+      obs_data_set_double(settings, "derivative_cutoff_hz", 1.0);
     } else if (preset == StabilizationPreset::StableLock) {
       obs_data_set_string(settings, "tracking_mode", "hard_lock");
       obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
       obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_bool(settings, "responsive_motion_boost", false);
       obs_data_set_double(settings, "position_smoothing", 40.0);
       obs_data_set_double(settings, "scale_smoothing", 85.0);
       obs_data_set_double(settings, "rotation_smoothing", 85.0);
       obs_data_set_double(settings, "motion_responsiveness", 75.0);
+      obs_data_set_double(settings, "derivative_cutoff_hz", 1.0);
     } else if (preset == StabilizationPreset::SmoothFollow) {
       obs_data_set_string(settings, "tracking_mode", "hard_lock");
       obs_data_set_string(settings, "smoothing_algorithm", "one_euro");
       obs_data_set_bool(settings, "adaptive_smoothing", true);
+      obs_data_set_bool(settings, "responsive_motion_boost", false);
       obs_data_set_double(settings, "position_smoothing", 85.0);
       obs_data_set_double(settings, "scale_smoothing", 90.0);
       obs_data_set_double(settings, "rotation_smoothing", 90.0);
       obs_data_set_double(settings, "motion_responsiveness", 35.0);
+      obs_data_set_double(settings, "derivative_cutoff_hz", 1.0);
     }
   } else if (prop_name &&
              (std::string_view(prop_name) == "smoothing_algorithm" ||
               std::string_view(prop_name) == "adaptive_smoothing" ||
+              std::string_view(prop_name) == "responsive_motion_boost" ||
               std::string_view(prop_name) == "position_smoothing" ||
               std::string_view(prop_name) == "scale_smoothing" ||
               std::string_view(prop_name) == "rotation_smoothing" ||
@@ -73,6 +92,8 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
   const bool has_algo = (s.smoothing_algorithm != SmoothingAlgorithm::None &&
                          s.smoothing_algorithm != SmoothingAlgorithm::FixedDiagnostic01Hz);
   set_visible(props, "adaptive_smoothing", s.smoothing_algorithm == SmoothingAlgorithm::OneEuro);
+  set_visible(props, "responsive_motion_boost",
+              s.smoothing_algorithm == SmoothingAlgorithm::OneEuro && s.adaptive_smoothing);
   set_visible(props, "position_smoothing", has_algo);
   set_visible(props, "scale_smoothing", has_algo);
   set_visible(props, "rotation_smoothing", has_algo);
@@ -139,6 +160,7 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_string(settings, "stabilization_preset", to_string(def.stabilization_preset));
   obs_data_set_default_string(settings, "smoothing_algorithm", to_string(def.smoothing_algorithm));
   obs_data_set_default_bool(settings, "adaptive_smoothing", def.adaptive_smoothing);
+  obs_data_set_default_bool(settings, "responsive_motion_boost", def.responsive_motion_boost);
   obs_data_set_default_double(settings, "position_smoothing", def.position_smoothing * 100.0);
   obs_data_set_default_double(settings, "scale_smoothing", def.scale_smoothing * 100.0);
   obs_data_set_default_double(settings, "rotation_smoothing", def.rotation_smoothing * 100.0);
@@ -157,6 +179,7 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_double(settings, "zoom", def.zoom);
   obs_data_set_default_double(settings, "target_x", def.target_x * 100.0);
   obs_data_set_default_double(settings, "target_y", def.target_y * 100.0);
+  obs_data_set_default_bool(settings, "mirror_horizontal", def.mirror_horizontal);
   obs_data_set_default_string(settings, "edge_handling", to_string(def.edge_handling));
   obs_data_set_default_string(settings, "output_resolution", to_string(def.output_resolution));
   obs_data_set_default_int(settings, "output_width", def.output_width);
@@ -166,6 +189,7 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_int(settings, "detection_resolution", def.detection_resolution);
   obs_data_set_default_int(settings, "detection_interval", def.detection_interval);
   obs_data_set_default_int(settings, "landmark_count", def.landmark_count);
+  obs_data_set_default_string(settings, "stabilization_geometry", to_string(def.stabilization_geometry));
   obs_data_set_default_bool(settings, "temporal_optimization", def.temporal_optimization);
   obs_data_set_default_int(settings, "lost_face_hold_ms", def.lost_face_hold_ms);
   obs_data_set_default_string(settings, "lost_face_action", to_string(def.lost_face_action));
@@ -203,6 +227,7 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.stabilization_preset = parse_stabilization_preset(obs_data_get_string(settings, "stabilization_preset"));
   s.smoothing_algorithm = parse_smoothing_algorithm(obs_data_get_string(settings, "smoothing_algorithm"));
   s.adaptive_smoothing = obs_data_get_bool(settings, "adaptive_smoothing");
+  s.responsive_motion_boost = obs_data_get_bool(settings, "responsive_motion_boost");
   s.position_smoothing = static_cast<float>(obs_data_get_double(settings, "position_smoothing") * 0.01);
   s.scale_smoothing = static_cast<float>(obs_data_get_double(settings, "scale_smoothing") * 0.01);
   s.rotation_smoothing = static_cast<float>(obs_data_get_double(settings, "rotation_smoothing") * 0.01);
@@ -221,6 +246,7 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.zoom = static_cast<float>(obs_data_get_double(settings, "zoom"));
   s.target_x = static_cast<float>(obs_data_get_double(settings, "target_x") * 0.01);
   s.target_y = static_cast<float>(obs_data_get_double(settings, "target_y") * 0.01);
+  s.mirror_horizontal = obs_data_get_bool(settings, "mirror_horizontal");
   s.edge_handling = parse_edge_handling(obs_data_get_string(settings, "edge_handling"));
   s.output_resolution = parse_output_resolution(obs_data_get_string(settings, "output_resolution"));
   s.output_width = static_cast<int>(obs_data_get_int(settings, "output_width"));
@@ -230,6 +256,7 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.detection_resolution = static_cast<int>(obs_data_get_int(settings, "detection_resolution"));
   s.detection_interval = static_cast<int>(obs_data_get_int(settings, "detection_interval"));
   s.landmark_count = static_cast<int>(obs_data_get_int(settings, "landmark_count"));
+  s.stabilization_geometry = parse_stabilization_geometry(obs_data_get_string(settings, "stabilization_geometry"));
   s.temporal_optimization = obs_data_get_bool(settings, "temporal_optimization");
   s.lost_face_hold_ms = static_cast<int>(obs_data_get_int(settings, "lost_face_hold_ms"));
   s.lost_face_action = parse_lost_face_action(obs_data_get_string(settings, "lost_face_action"));
@@ -287,6 +314,7 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
       stab_grp, "stabilization_preset", text("FaceLock.StabilizationPreset", "Stabilization Preset"),
       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
   add_string_list_item(p_preset, "FaceLock.Preset.HardLock", "Hard Lock (0% Smoothing)", "hard_lock");
+  add_string_list_item(p_preset, "FaceLock.Preset.ResponsiveLock", "Responsive Lock (Low Lag)", "responsive_lock");
   add_string_list_item(p_preset, "FaceLock.Preset.BalancedLock", "Balanced Lock", "balanced_lock");
   add_string_list_item(p_preset, "FaceLock.Preset.StableLock", "Stable Lock", "stable_lock");
   add_string_list_item(p_preset, "FaceLock.Preset.SmoothFollow", "Smooth Follow", "smooth_follow");
@@ -305,6 +333,11 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
   obs_property_t* p_adapt = obs_properties_add_bool(
       stab_grp, "adaptive_smoothing", text("FaceLock.AdaptiveSmoothing", "Adaptive Smoothing"));
   obs_property_set_modified_callback(p_adapt, on_property_modified);
+
+  obs_property_t* p_boost = obs_properties_add_bool(
+      stab_grp, "responsive_motion_boost",
+      text("FaceLock.ResponsiveMotionBoost", "Adaptive Motion Boost (Fast Attack)"));
+  obs_property_set_modified_callback(p_boost, on_property_modified);
 
   obs_property_t* p_pos_sm = obs_properties_add_float_slider(
       stab_grp, "position_smoothing", text("FaceLock.PositionSmoothing", "Position Smoothing (%)"),
@@ -388,6 +421,8 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
                                   0.0, 100.0, 0.5);
   obs_properties_add_float_slider(frame_grp, "target_y", text("FaceLock.TargetY", "Target Y (%)"),
                                   0.0, 100.0, 0.5);
+  obs_properties_add_bool(frame_grp, "mirror_horizontal",
+                          text("FaceLock.MirrorHorizontal", "Mirror horizontally"));
 
   obs_property_t* p_edge = obs_properties_add_list(
       frame_grp, "edge_handling", text("FaceLock.EdgeHandling", "Edge Handling"),
@@ -442,10 +477,18 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
                                 1, 10, 1);
 
   obs_property_t* p_lm = obs_properties_add_list(
-      qual_grp, "landmark_count", text("FaceLock.LandmarkCount", "Landmark Topology"),
+      qual_grp, "landmark_count", text("FaceLock.LandmarkCount", "Landmark Model"),
       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-  obs_property_list_add_int(p_lm, "68 Landmarks", 68);
-  obs_property_list_add_int(p_lm, "126 Landmarks", 126);
+  obs_property_list_add_int(p_lm, text("FaceLock.LandmarkModel.68", "68 points (Performance)"), 68);
+  obs_property_list_add_int(p_lm, text("FaceLock.LandmarkModel.126", "126 points (High Detail)"), 126);
+
+  obs_property_t* p_geom = obs_properties_add_list(
+      qual_grp, "stabilization_geometry", text("FaceLock.StabilizationGeometry", "Stabilization Geometry"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_geom, "FaceLock.StabilizationGeometry.Rigid10", "Rigid (10 points)", "rigid_10");
+  add_string_list_item(p_geom, "FaceLock.StabilizationGeometry.ExtendedRigid", "Extended Rigid (17 points)", "extended_rigid");
+  add_string_list_item(p_geom, "FaceLock.StabilizationGeometry.AdaptiveFullFace", "Adaptive Full Face", "adaptive_full_face");
+  add_string_list_item(p_geom, "FaceLock.StabilizationGeometry.FullFaceExperimental", "Full Face (Experimental)", "full_face_experimental");
 
   obs_properties_add_bool(qual_grp, "temporal_optimization",
                           text("FaceLock.TemporalOptimization", "Maxine Temporal Optimization"));

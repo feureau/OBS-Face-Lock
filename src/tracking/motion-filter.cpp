@@ -233,6 +233,7 @@ void MotionController::reset(uint64_t generation, const char* reason) {
   roll_lp_.reset();
   unwrapped_roll_raw_ = 0.0f;
   has_unwrapped_roll_ = false;
+  pos_boost_level_ = 0.0f;
   ++reset_count_;
   last_reset_reason_ = reason ? reason : "reset";
 }
@@ -247,7 +248,8 @@ MotionOutput MotionController::update(uint64_t generation,
                                       float measured_scale_correction,
                                       bool has_rotation,
                                       float measured_theta_rad,
-                                      const FilterSettings& settings) {
+                                      const FilterSettings& settings,
+                                      float position_confidence) {
   if (generation != generation_) {
     reset(generation, "generation_changed");
   }
@@ -297,6 +299,7 @@ MotionOutput MotionController::update(uint64_t generation,
       roll_one_euro_.reset();
       roll_lp_.reset();
       has_unwrapped_roll_ = false;
+      pos_boost_level_ = 0.0f;
     }
 
     // Resolve effective smoothing algorithm:
@@ -351,6 +354,27 @@ MotionOutput MotionController::update(uint64_t generation,
       if (min_fc <= 0.0f) {
         pos_diag = {measured_anchor_px.x, measured_anchor_px.x, 0.0f, 0.0f, 0.0f, 1.0f, true, true, false};
       } else {
+        if (settings.responsive_motion_boost) {
+          const float r = std::clamp(settings.motion_responsiveness, 0.0f, 1.0f);
+          if (position_confidence >= 0.30f) {
+            beta = 45.0f * r * r;
+          }
+          if (!first_lock && dt_sec > 0.0f) {
+            float target_boost = 0.0f;
+            if (position_confidence >= 0.30f) {
+              const float err_px = std::hypot(measured_anchor_px.x - last_anchor_px_.x,
+                                              measured_anchor_px.y - last_anchor_px_.y);
+              const float speed_norm = err_px / (diag_len * std::max(dt_sec, 1e-4f));
+              const float err_term = std::clamp((err_px - 4.0f) / 20.0f, 0.0f, 1.0f);
+              const float speed_term = std::clamp((speed_norm - 0.045f) / 0.20f, 0.0f, 1.0f);
+              target_boost = std::max(err_term, speed_term);
+            }
+            const float tau_b = (target_boost > pos_boost_level_) ? 0.020f : 0.180f;
+            const float alpha_b = std::clamp(dt_sec / (dt_sec + tau_b), 0.0f, 1.0f);
+            pos_boost_level_ += alpha_b * (target_boost - pos_boost_level_);
+            min_fc = std::min(min_fc + pos_boost_level_ * 35.0f, kMaxEffectiveCutoffHz);
+          }
+        }
         const float dz_px = settings.deadzone * std::max(W, H);
         const Vec2 dz_target =
             first_lock ? measured_anchor_px

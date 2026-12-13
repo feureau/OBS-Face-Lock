@@ -618,6 +618,506 @@ void test_smoothing_and_settings_integration() {
   check((us_per_frame * 0.5) < 200.0, "Geometry + filter overhead < 0.2 ms");
 }
 
+void test_horizontal_mirroring() {
+  FilterSettings def{};
+  check(def.mirror_horizontal == false, "Default mirror_horizontal is false");
+
+  const uint32_t W = 1920, H = 1080;
+  const Vec2 anchor{700.0f, 400.0f};
+
+  // 1. Unmirrored vs mirrored at centered target (0.5, 0.5)
+  FilterSettings s_unmirrored{};
+  s_unmirrored.mirror_horizontal = false;
+  const Transform t_un = compute_transform(W, H, W, H, s_unmirrored, anchor, true, 1.0f, false, 0.0f, false);
+
+  FilterSettings s_mirrored = s_unmirrored;
+  s_mirrored.mirror_horizontal = true;
+  const Transform t_mir = compute_transform(W, H, W, H, s_mirrored, anchor, true, 1.0f, false, 0.0f, false);
+
+  // Anchor stays at (960, 540), +dx flips to -dx, +dy stays +dy
+  const Vec2 out_anchor = apply_forward(t_mir, anchor);
+  check(near(out_anchor.x, 960.0f, 0.01f) && near(out_anchor.y, 540.0f, 0.01f),
+        "Mirrored centered anchor remains at (960, 540)");
+
+  const Vec2 pt_offset{anchor.x + 120.0f, anchor.y + 80.0f};
+  const Vec2 out_offset = apply_forward(t_mir, pt_offset);
+  check(near(out_offset.x, 960.0f - 120.0f, 0.01f) && near(out_offset.y, 540.0f + 80.0f, 0.01f),
+        "Mirrored horizontal offset flipped, vertical offset preserved");
+
+  // Inverse roundtrip
+  const Vec2 rt = apply_inverse(t_mir, out_offset);
+  check(near(rt.x, pt_offset.x, 0.01f) && near(rt.y, pt_offset.y, 0.01f),
+        "Mirrored inverse roundtrip");
+
+  // 2. Off-center target (0.25, 0.70) + zoom 1.5x + scale 1.2x + roll 0.25 rad
+  s_mirrored.target_x = 0.25f;
+  s_mirrored.target_y = 0.70f;
+  s_mirrored.zoom = 1.5f;
+  s_mirrored.lock_scale = true;
+  s_mirrored.lock_rotation = true;
+  const Transform t_combo = compute_transform(W, H, W, H, s_mirrored, anchor, true, 1.2f, false, 0.25f, false);
+  const Vec2 out_combo = apply_forward(t_combo, anchor);
+  check(near(out_combo.x, 0.25f * W, 0.02f) && near(out_combo.y, 0.70f * H, 0.02f),
+        "Mirrored off-center combined lock pins anchor at target");
+  check(!near(t_un.linear.m00, t_mir.linear.m00, 0.1f), "Mirrored matrix differs from unmirrored");
+
+  // 3. Position lock OFF + mirror ON: mirrors around horizontal output center
+  FilterSettings s_no_pos = s_mirrored;
+  s_no_pos.lock_position = false;
+  s_no_pos.lock_scale = false;
+  s_no_pos.lock_rotation = false;
+  s_no_pos.zoom = 1.0f;
+  const Transform t_no_pos = compute_transform(W, H, W, H, s_no_pos, anchor, true, 1.0f, false, 0.0f, false);
+  const Vec2 out_no_pos = apply_forward(t_no_pos, anchor);
+  check(near(out_no_pos.x, static_cast<float>(W) - anchor.x, 0.01f) &&
+            near(out_no_pos.y, anchor.y, 0.01f),
+        "Mirrored without position lock reflects around output horizontal center");
+
+  // 4. Clamp to source with mirroring + zoom 2x + rotation 0.25 rad
+  FilterSettings s_clamp = s_mirrored;
+  s_clamp.zoom = 2.0f;
+  s_clamp.edge_handling = EdgeHandling::Clamp;
+  const Transform t_clamp = compute_transform(W, H, W, H, s_clamp, {1800.0f, 900.0f}, true, 1.0f, false, 0.25f, false);
+  check(t_clamp.valid && !t_clamp.clamp_infeasible, "Mirrored 2x rotated clamp feasible");
+  const std::array<Vec2, 4> corners = {
+      Vec2{0.0f, 0.0f}, Vec2{1920.0f, 0.0f}, Vec2{0.0f, 1080.0f}, Vec2{1920.0f, 1080.0f}};
+  for (const auto& q : corners) {
+    const Vec2 p = apply_inverse(t_clamp, q);
+    check(p.x >= -0.05f && p.x <= 1920.05f && p.y >= -0.05f && p.y <= 1080.05f,
+          "Mirrored clamped inverse corner inside source");
+  }
+
+  // 5. Toggling mirror_horizontal does not reset MotionController temporal state
+  MotionController mc;
+  FilterSettings s_smooth{};
+  s_smooth.smoothing_algorithm = SmoothingAlgorithm::OneEuro;
+  s_smooth.adaptive_smoothing = true;
+  s_smooth.position_smoothing = 0.20f;
+  mc.update(1, 0, W, H, true, {700.0f, 400.0f}, 1.0f, 0.0f, s_smooth);
+  const auto m1 = mc.update(1, 16'666'667LL, W, H, true, {720.0f, 400.0f}, 1.0f, 0.0f, s_smooth);
+  s_smooth.mirror_horizontal = true;
+  const auto m2 = mc.update(1, 33'333'334LL, W, H, true, {720.0f, 400.0f}, 1.0f, 0.0f, s_smooth);
+  check(m2.reset_count == m1.reset_count && m2.init_count == m1.init_count,
+        "Toggling mirror_horizontal does not reset MotionController");
+}
+
+void test_responsive_lock_vs_balanced_lock() {
+  auto make_balanced = []() {
+    FilterSettings s{};
+    s.stabilization_preset = StabilizationPreset::BalancedLock;
+    s.lock_position = true;
+    s.lock_scale = true;
+    s.lock_rotation = true;
+    s.smoothing_algorithm = SmoothingAlgorithm::OneEuro;
+    s.adaptive_smoothing = true;
+    s.responsive_motion_boost = false;
+    s.position_smoothing = 0.20f;
+    s.scale_smoothing = 0.65f;
+    s.rotation_smoothing = 0.60f;
+    s.motion_responsiveness = 0.85f;
+    s.derivative_cutoff_hz = 1.0f;
+    return s;
+  };
+  auto make_responsive = []() {
+    FilterSettings s{};
+    s.stabilization_preset = StabilizationPreset::ResponsiveLock;
+    s.lock_position = true;
+    s.lock_scale = true;
+    s.lock_rotation = true;
+    s.smoothing_algorithm = SmoothingAlgorithm::OneEuro;
+    s.adaptive_smoothing = true;
+    s.responsive_motion_boost = true;
+    s.position_smoothing = 0.20f;
+    s.scale_smoothing = 0.65f;
+    s.rotation_smoothing = 0.60f;
+    s.motion_responsiveness = 1.00f;
+    s.derivative_cutoff_hz = 2.0f;
+    return s;
+  };
+
+  const FilterSettings s_bal = make_balanced();
+  const FilterSettings s_res = make_responsive();
+
+  // 1. Stationary jitter comparison
+  MotionController mc_bal, mc_res;
+  ScaleLockController scl_bal, scl_res;
+  RollLockController rol_bal, rol_res;
+  std::mt19937 rng(777);
+  std::normal_distribution<float> rot_noise(0.0f, 0.02f);
+
+  std::vector<Vec2> bal_pos, res_pos;
+  std::vector<float> bal_scl, res_scl, bal_rot, res_rot;
+  for (int i = 0; i < 240; ++i) {
+    const int64_t ts = static_cast<int64_t>(i) * 16'666'667LL;
+    FaceSample fsamp = make_synthetic_3d_sample(0.0f, 0.0f, 0.0f, 140.0f, {960.0f, 540.0f}, 2.0f, &rng);
+    Geometry g = extract_face_geometry(fsamp, TrackingAnchor::WeightedLandmarks);
+    g.roll_rad += rot_noise(rng);
+
+    const auto sb = scl_bal.update(g, s_bal, 1.0f, 1080);
+    const auto rb = rol_bal.update(g, s_bal);
+    const auto mb = mc_bal.update(1, ts, 1920, 1080, g.position_valid, g.anchor_px,
+                                  sb.valid, sb.correction, rb.valid, rb.theta_rad, s_bal,
+                                  g.position_confidence);
+
+    const auto sr = scl_res.update(g, s_res, 1.0f, 1080);
+    const auto rr = rol_res.update(g, s_res);
+    const auto mr = mc_res.update(1, ts, 1920, 1080, g.position_valid, g.anchor_px,
+                                  sr.valid, sr.correction, rr.valid, rr.theta_rad, s_res,
+                                  g.position_confidence);
+
+    if (i >= 30) {
+      bal_pos.push_back(mb.anchor_px);
+      res_pos.push_back(mr.anchor_px);
+      bal_scl.push_back(mb.scale_correction);
+      res_scl.push_back(mr.scale_correction);
+      bal_rot.push_back(mb.theta_rad);
+      res_rot.push_back(mr.theta_rad);
+    }
+  }
+
+  auto stddev_2d = [](const std::vector<Vec2>& v) {
+    Vec2 m{};
+    for (auto p : v) { m.x += p.x; m.y += p.y; }
+    m.x /= static_cast<float>(v.size());
+    m.y /= static_cast<float>(v.size());
+    double sq = 0.0;
+    for (auto p : v) sq += std::pow(p.x - m.x, 2) + std::pow(p.y - m.y, 2);
+    return std::sqrt(sq / static_cast<double>(v.size()));
+  };
+  auto stddev_1d = [](const std::vector<float>& v) {
+    double m = 0.0;
+    for (float x : v) m += x;
+    m /= static_cast<double>(v.size());
+    double sq = 0.0;
+    for (float x : v) sq += std::pow(x - m, 2);
+    return std::sqrt(sq / static_cast<double>(v.size()));
+  };
+
+  const double bal_pos_std = stddev_2d(bal_pos);
+  const double res_pos_std = stddev_2d(res_pos);
+  const double bal_scl_std = stddev_1d(bal_scl);
+  const double res_scl_std = stddev_1d(res_scl);
+  const double bal_rot_std = stddev_1d(bal_rot);
+  const double res_rot_std = stddev_1d(res_rot);
+
+  check(res_pos_std <= bal_pos_std * 1.20,
+        "Responsive Lock stationary pos jitter <= 1.20x Balanced Lock");
+  check(res_scl_std <= bal_scl_std * 1.10,
+        "Responsive Lock stationary scale jitter ~ Balanced Lock");
+  check(res_rot_std <= bal_rot_std * 1.10,
+        "Responsive Lock stationary rot jitter ~ Balanced Lock");
+
+  // 2. Dynamic sequence: slow ramp, rapid sweep, sinusoid accel/decel, abrupt stop
+  mc_bal.reset(2);
+  mc_res.reset(2);
+  double bal_lag_sq = 0.0, res_lag_sq = 0.0;
+  double bal_peak = 0.0, res_peak = 0.0;
+  int dyn_count = 0;
+
+  for (int i = 0; i < 180; ++i) {
+    const int64_t ts = static_cast<int64_t>(i) * 16'666'667LL;
+    Vec2 target{960.0f, 540.0f};
+    if (i >= 20 && i < 60) {
+      // Slow ramp (150 px/s)
+      target.x += static_cast<float>(i - 20) * 2.5f;
+    } else if (i >= 60 && i < 90) {
+      // Rapid movement (600 px/s)
+      target.x = 1060.0f + static_cast<float>(i - 60) * 10.0f;
+    } else if (i >= 90 && i < 150) {
+      // Sinusoidal accel/decel
+      const float ph = static_cast<float>(i - 90) * (2.0f * std::numbers::pi_v<float> / 60.0f);
+      target.x = 1360.0f + 160.0f * std::sin(ph);
+      target.y = 540.0f + 90.0f * std::cos(ph);
+    } else if (i >= 150) {
+      // Abrupt stop
+      target = {1360.0f, 630.0f};
+    }
+
+    const auto mb = mc_bal.update(2, ts, 1920, 1080, true, target, true, 1.0f, true, 0.0f, s_bal, 0.9f);
+    const auto mr = mc_res.update(2, ts, 1920, 1080, true, target, true, 1.0f, true, 0.0f, s_res, 0.9f);
+
+    if (i >= 20) {
+      const double eb = std::hypot(mb.anchor_px.x - target.x, mb.anchor_px.y - target.y);
+      const double er = std::hypot(mr.anchor_px.x - target.x, mr.anchor_px.y - target.y);
+      bal_lag_sq += eb * eb;
+      res_lag_sq += er * er;
+      bal_peak = std::max(bal_peak, eb);
+      res_peak = std::max(res_peak, er);
+      ++dyn_count;
+    }
+  }
+
+  const double bal_rms_lag = std::sqrt(bal_lag_sq / dyn_count);
+  const double res_rms_lag = std::sqrt(res_lag_sq / dyn_count);
+  const double lag_reduction = 1.0 - (res_rms_lag / std::max(bal_rms_lag, 1e-6));
+
+  std::cout << "[BENCH] Responsive vs Balanced: pos_std=(" << res_pos_std << " vs " << bal_pos_std
+            << " px), dyn_rms_lag=(" << res_rms_lag << " vs " << bal_rms_lag
+            << " px, reduction=" << (lag_reduction * 100.0) << "%), peak=("
+            << res_peak << " vs " << bal_peak << " px)\n";
+  check(lag_reduction >= 0.50, "Responsive Lock >= 50% dynamic lag reduction vs Balanced Lock");
+
+  // 3. Low-confidence spike does not trigger boost snap
+  mc_res.reset(3);
+  mc_res.update(3, 0, 1920, 1080, true, {960.0f, 540.0f}, true, 1.0f, true, 0.0f, s_res, 0.9f);
+  const auto m_low = mc_res.update(3, 16'666'667LL, 1920, 1080, true, {1010.0f, 540.0f},
+                                   true, 1.0f, true, 0.0f, s_res, 0.10f);
+  check(m_low.anchor_px.x < 978.0f, "Low-confidence spike does not trigger motion boost snap");
+}
+
+FaceSample make_synthetic_68_sample(float yaw_deg,
+                                    float pitch_deg,
+                                    float roll_deg,
+                                    float scale,
+                                    Vec2 center,
+                                    float speech_open,
+                                    float blink_close,
+                                    float proportion_perturb,
+                                    uint32_t seed,
+                                    float noise_std_px,
+                                    bool occlude_left_side) {
+  constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
+  const float yaw = yaw_deg * kDegToRad;
+  const float pitch = pitch_deg * kDegToRad;
+  const float roll = roll_deg * kDegToRad;
+
+  // Build quaternion matching extract_pose_angles YXZ convention
+  const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f);
+  const float cp = std::cos(pitch * 0.5f), sp = std::sin(pitch * 0.5f);
+  const float cr = std::cos(roll * 0.5f), sr = std::sin(roll * 0.5f);
+  Quaternion q{
+      cy * sp * cr + sy * cp * sr,
+      sy * cp * cr - cy * sp * sr,
+      cy * cp * sr - sy * sp * cr,
+      cy * cp * cr + sy * sp * sr,
+  };
+  const PoseAngles pa = extract_pose_angles(q);
+  const auto& R = pa.rot_col_major;
+
+  struct Vec3f { float x, y, z; };
+  constexpr std::array<Vec3f, 68> kRef = {{
+      {-0.76f,-0.02f,-0.64f},{-0.74f,-0.22f,-0.60f},{-0.71f,-0.42f,-0.54f},{-0.65f,-0.62f,-0.46f},
+      {-0.55f,-0.82f,-0.35f},{-0.42f,-0.99f,-0.24f},{-0.27f,-1.12f,-0.14f},{-0.13f,-1.21f,-0.06f},
+      { 0.00f,-1.25f,-0.03f},{ 0.13f,-1.21f,-0.06f},{ 0.27f,-1.12f,-0.14f},{ 0.42f,-0.99f,-0.24f},
+      { 0.55f,-0.82f,-0.35f},{ 0.65f,-0.62f,-0.46f},{ 0.71f,-0.42f,-0.54f},{ 0.74f,-0.22f,-0.60f},
+      { 0.76f,-0.02f,-0.64f},
+      {-0.58f, 0.14f,-0.16f},{-0.47f, 0.20f,-0.10f},{-0.35f, 0.22f,-0.06f},{-0.22f, 0.20f,-0.04f},{-0.11f, 0.16f,-0.04f},
+      { 0.11f, 0.16f,-0.04f},{ 0.22f, 0.20f,-0.04f},{ 0.35f, 0.22f,-0.06f},{ 0.47f, 0.20f,-0.10f},{ 0.58f, 0.14f,-0.16f},
+      { 0.00f, 0.00f,-0.05f},{ 0.00f,-0.13f, 0.04f},{ 0.00f,-0.26f, 0.14f},{ 0.00f,-0.37f, 0.25f},
+      {-0.14f,-0.42f, 0.05f},{-0.07f,-0.44f, 0.09f},{ 0.00f,-0.45f, 0.11f},{ 0.07f,-0.44f, 0.09f},{ 0.14f,-0.42f, 0.05f},
+      {-0.50f, 0.00f,-0.18f},{-0.40f, 0.05f,-0.13f},{-0.29f, 0.05f,-0.12f},{-0.20f, 0.00f,-0.12f},
+      {-0.29f,-0.04f,-0.13f},{-0.40f,-0.04f,-0.14f},
+      { 0.20f, 0.00f,-0.12f},{ 0.29f, 0.05f,-0.12f},{ 0.40f, 0.05f,-0.13f},{ 0.50f, 0.00f,-0.18f},
+      { 0.40f,-0.04f,-0.14f},{ 0.29f,-0.04f,-0.13f},
+      {-0.27f,-0.71f,-0.02f},{-0.16f,-0.66f, 0.05f},{-0.06f,-0.64f, 0.08f},{ 0.00f,-0.65f, 0.09f},
+      { 0.06f,-0.64f, 0.08f},{ 0.16f,-0.66f, 0.05f},{ 0.27f,-0.71f,-0.02f},{ 0.17f,-0.79f, 0.02f},
+      { 0.07f,-0.82f, 0.05f},{ 0.00f,-0.83f, 0.06f},{-0.07f,-0.82f, 0.05f},{-0.17f,-0.79f, 0.02f},
+      {-0.22f,-0.71f, 0.00f},{-0.08f,-0.69f, 0.07f},{ 0.00f,-0.69f, 0.08f},{ 0.08f,-0.69f, 0.07f},
+      { 0.22f,-0.71f, 0.00f},{ 0.08f,-0.75f, 0.05f},{ 0.00f,-0.75f, 0.06f},{-0.08f,-0.75f, 0.05f},
+  }};
+
+  std::mt19937 rng(seed);
+  std::normal_distribution<float> noise(0.0f, noise_std_px);
+
+  FaceSample fs{};
+  fs.valid = true;
+  fs.detected_faces = 1;
+  fs.quality = 0.90f;
+  fs.pose = q;
+  fs.landmarks_px.resize(68);
+  fs.confidence.assign(68, 0.92f);
+
+  float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
+  for (size_t i = 0; i < 68; ++i) {
+    Vec3f p = kRef[i];
+    if (i <= 16) {
+      p.y -= proportion_perturb * 0.12f;
+      p.x *= (1.0f + proportion_perturb * 0.08f);
+    }
+    if (i >= 48 && i <= 67) {
+      p.y -= proportion_perturb * 0.06f;
+    }
+    if (speech_open > 0.0f) {
+      if ((i >= 55 && i <= 59) || (i >= 65 && i <= 67)) {
+        p.y -= 0.22f * speech_open;
+      } else if (i >= 5 && i <= 11) {
+        p.y -= 0.16f * speech_open;
+      }
+    }
+    if (blink_close > 0.0f) {
+      if (i == 37 || i == 38 || i == 43 || i == 44) {
+        p.y -= 0.045f * blink_close;
+      } else if (i >= 17 && i <= 26) {
+        p.y -= 0.040f * blink_close;
+      }
+    }
+
+    const float rx = R[0] * p.x + R[3] * p.y + R[6] * p.z;
+    const float ry = R[1] * p.x + R[4] * p.y + R[7] * p.z;
+    // Lower-rigidity landmarks have slightly higher real-world detector jitter
+    const float reg_noise_mult = (i >= 48 || i <= 16) ? 1.4f : 1.0f;
+    const float px_out = center.x + scale * rx + noise(rng) * reg_noise_mult;
+    const float py_out = center.y + scale * (-ry) + noise(rng) * reg_noise_mult;
+    fs.landmarks_px[i] = {px_out, py_out};
+    min_x = std::min(min_x, px_out);
+    min_y = std::min(min_y, py_out);
+    max_x = std::max(max_x, px_out);
+    max_y = std::max(max_y, py_out);
+
+    if (occlude_left_side && p.x > 0.10f) {
+      fs.confidence[i] = 0.02f;
+    }
+  }
+  fs.box_px = {min_x, min_y, max_x - min_x, max_y - min_y};
+  return fs;
+}
+
+void test_stabilization_geometry_modes_and_benchmarks() {
+  // 1. Settings round-trip & preset independence
+  for (auto gm : {StabilizationGeometry::Rigid10, StabilizationGeometry::ExtendedRigid,
+                  StabilizationGeometry::AdaptiveFullFace, StabilizationGeometry::FullFaceExperimental}) {
+    check(parse_stabilization_geometry(to_string(gm)) == gm,
+          "StabilizationGeometry string round-trip");
+  }
+  FilterSettings s_def{};
+  check(s_def.stabilization_geometry == StabilizationGeometry::Rigid10,
+        "Default StabilizationGeometry is Rigid10");
+
+  constexpr std::array<StabilizationGeometry, 4> kModes = {
+      StabilizationGeometry::Rigid10,
+      StabilizationGeometry::ExtendedRigid,
+      StabilizationGeometry::AdaptiveFullFace,
+      StabilizationGeometry::FullFaceExperimental,
+  };
+
+  std::cout << "\n[BENCH] === Geometry Estimator Comparison (Smoothing OFF, 68-pt synthetic) ===\n";
+  for (auto mode : kModes) {
+    // A. Stationary noise (120 frames, 0.8 px detector noise)
+    double pos_sq = 0.0, scl_sq = 0.0, rot_sq = 0.0, cpu_ms_sum = 0.0;
+    const Geometry ref_g = extract_face_geometry(
+        make_synthetic_68_sample(0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f, 1, 0.0f, false),
+        TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+    check(ref_g.valid && ref_g.scale_valid && ref_g.rotation_valid, "Geometry mode valid on frontal frame");
+
+    for (int f = 0; f < 120; ++f) {
+      const FaceSample fs = make_synthetic_68_sample(
+          0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f,
+          static_cast<uint32_t>(100 + f), 0.8f, false);
+      const Geometry g = extract_face_geometry(fs, TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+      const double dp = std::hypot(g.anchor_px.x - ref_g.anchor_px.x, g.anchor_px.y - ref_g.anchor_px.y);
+      const double ds = (g.size_px - ref_g.size_px) / ref_g.size_px * 100.0;
+      const double dr = (g.roll_rad - ref_g.roll_rad) * (180.0 / std::numbers::pi_v<double>);
+      pos_sq += dp * dp;
+      scl_sq += ds * ds;
+      rot_sq += dr * dr;
+      cpu_ms_sum += g.geometry_ms;
+    }
+    const double pos_rms = std::sqrt(pos_sq / 120.0);
+    const double scl_rms = std::sqrt(scl_sq / 120.0);
+    const double rot_rms = std::sqrt(rot_sq / 120.0);
+    const double avg_us = (cpu_ms_sum / 120.0) * 1000.0;
+
+    // B. Speaking + blinking expression drift (no noise, pure deformation)
+    const Geometry g_expr = extract_face_geometry(
+        make_synthetic_68_sample(0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 1.0f, 1.0f, 0.0f, 2, 0.0f, false),
+        TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+    const double expr_pos_err = std::hypot(g_expr.anchor_px.x - ref_g.anchor_px.x,
+                                           g_expr.anchor_px.y - ref_g.anchor_px.y);
+    const double expr_scl_err = std::abs(g_expr.size_px - ref_g.size_px) / ref_g.size_px * 100.0;
+
+    // C. Pose-induced scale error at Yaw 45 deg & Pitch 25 deg with perturbed subject proportions (+0.5)
+    const Geometry g_base_pert = extract_face_geometry(
+        make_synthetic_68_sample(0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.5f, 3, 0.0f, false),
+        TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+    const Geometry g_yaw45 = extract_face_geometry(
+        make_synthetic_68_sample(45.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.5f, 4, 0.0f, false),
+        TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+    const Geometry g_pitch25 = extract_face_geometry(
+        make_synthetic_68_sample(0.0f, 25.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.5f, 5, 0.0f, false),
+        TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+    const double yaw_scl_err = std::abs(g_yaw45.size_px - g_base_pert.size_px) / g_base_pert.size_px * 100.0;
+    const double pitch_scl_err = std::abs(g_pitch25.size_px - g_base_pert.size_px) / g_base_pert.size_px * 100.0;
+
+    // D. Partial occlusion (left side confidence = 0.02)
+    const Geometry g_occ = extract_face_geometry(
+        make_synthetic_68_sample(15.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f, 6, 0.0f, true),
+        TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+
+    std::cout << "[BENCH] mode=" << to_string(mode)
+              << " eff_lm=" << ref_g.effective_landmarks
+              << " rej=" << ref_g.rejected_landmarks
+              << " | stat_pos=" << pos_rms << "px stat_scl=" << scl_rms << "% stat_rot=" << rot_rms << "deg"
+              << " | expr_pos=" << expr_pos_err << "px expr_scl=" << expr_scl_err << "%"
+              << " | yaw45_scl=" << yaw_scl_err << "% pitch25_scl=" << pitch_scl_err << "%"
+              << " | occ_valid=" << (g_occ.valid && g_occ.position_valid ? 1 : 0)
+              << " | cpu=" << avg_us << "us\n";
+
+    if (mode != StabilizationGeometry::FullFaceExperimental) {
+      check(expr_pos_err < 1.5, "Non-experimental geometry resists speech/blink position drift");
+      check(expr_scl_err < 2.5, "Non-experimental geometry resists speech/blink scale drift");
+      check(yaw_scl_err < 6.0, "Non-experimental geometry preserves yaw=45 scale invariance");
+      check(pitch_scl_err < 6.0, "Non-experimental geometry preserves pitch=25 scale invariance");
+    }
+    check(g_occ.valid && g_occ.position_valid, "Partial occlusion maintains valid position tracking");
+  }
+
+  // 2. Stability-vs-Lag trade-off across presets (Rigid10 vs ExtendedRigid vs AdaptiveFullFace)
+  std::cout << "[BENCH] === Stability vs Dynamic Lag (Stationary Jitter px / Dynamic RMS Lag px) ===\n";
+  for (auto mode : {StabilizationGeometry::Rigid10, StabilizationGeometry::ExtendedRigid,
+                    StabilizationGeometry::AdaptiveFullFace}) {
+    for (auto preset : {StabilizationPreset::HardLock, StabilizationPreset::ResponsiveLock,
+                        StabilizationPreset::BalancedLock, StabilizationPreset::StableLock}) {
+      FilterSettings sp{};
+      sp.stabilization_preset = preset;
+      sp.smoothing_algorithm = (preset == StabilizationPreset::HardLock) ? SmoothingAlgorithm::None
+                                                                          : SmoothingAlgorithm::OneEuro;
+      sp.adaptive_smoothing = (preset != StabilizationPreset::HardLock);
+      sp.responsive_motion_boost = (preset == StabilizationPreset::ResponsiveLock);
+      if (preset == StabilizationPreset::ResponsiveLock) {
+        sp.position_smoothing = 0.20f; sp.motion_responsiveness = 1.00f;
+      } else if (preset == StabilizationPreset::BalancedLock) {
+        sp.position_smoothing = 0.20f; sp.motion_responsiveness = 0.85f;
+      } else if (preset == StabilizationPreset::StableLock) {
+        sp.position_smoothing = 0.40f; sp.motion_responsiveness = 0.75f;
+      }
+
+      MotionController mc;
+      double stat_sq = 0.0, dyn_sq = 0.0;
+      for (int f = 0; f < 90; ++f) {
+        const FaceSample fs = make_synthetic_68_sample(
+            0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f,
+            static_cast<uint32_t>(300 + f), 0.8f, false);
+        const Geometry g = extract_face_geometry(fs, TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+        const auto m = mc.update(1, static_cast<int64_t>(f) * 16'666'667LL, 1920, 1080,
+                                 g.position_valid, g.anchor_px, g.scale_valid, 1.0f,
+                                 g.rotation_valid, 0.0f, sp, g.position_confidence);
+        if (f >= 15) {
+          const double e = std::hypot(m.anchor_px.x - 960.0, m.anchor_px.y - 540.0);
+          stat_sq += e * e;
+        }
+      }
+      mc.reset(2);
+      for (int f = 0; f < 90; ++f) {
+        const float cx = 960.0f + ((f >= 15) ? 140.0f * std::sin((f - 15) * 0.12f) : 0.0f);
+        const FaceSample fs = make_synthetic_68_sample(
+            0.0f, 0.0f, 0.0f, 200.0f, {cx, 540.0f}, 0.0f, 0.0f, 0.0f,
+            static_cast<uint32_t>(500 + f), 0.8f, false);
+        const Geometry g = extract_face_geometry(fs, TrackingAnchor::WeightedLandmarks, 0.15f, mode);
+        const auto m = mc.update(2, static_cast<int64_t>(f) * 16'666'667LL, 1920, 1080,
+                                 g.position_valid, g.anchor_px, g.scale_valid, 1.0f,
+                                 g.rotation_valid, 0.0f, sp, g.position_confidence);
+        if (f >= 15) {
+          const double e = std::hypot(m.anchor_px.x - cx, m.anchor_px.y - 540.0);
+          dyn_sq += e * e;
+        }
+      }
+      std::cout << "[BENCH]   " << to_string(mode) << " + " << to_string(preset)
+                << ": stat_jit=" << std::sqrt(stat_sq / 75.0) << "px"
+                << " dyn_lag=" << std::sqrt(dyn_sq / 75.0) << "px\n";
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -631,6 +1131,9 @@ int main() {
   test_regression_defaults_and_diagnostics();
   test_pose_aware_scale_and_roll_invariance();
   test_smoothing_and_settings_integration();
+  test_horizontal_mirroring();
+  test_responsive_lock_vs_balanced_lock();
+  test_stabilization_geometry_modes_and_benchmarks();
 
   if (g_failures > 0) {
     std::cerr << "FAILED: " << g_failures << " check(s) failed.\n";

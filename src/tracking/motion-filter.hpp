@@ -111,7 +111,8 @@ public:
                       float measured_scale_correction,
                       bool has_rotation,
                       float measured_theta_rad,
-                      const FilterSettings& settings);
+                      const FilterSettings& settings,
+                      float position_confidence = 1.0f);
 
   // Convenience overload when all components share validity
   MotionOutput update(uint64_t generation,
@@ -164,6 +165,7 @@ private:
   uint32_t init_count_ = 0;
   uint32_t reset_count_ = 0;
   std::string last_reset_reason_ = "none";
+  float pos_boost_level_ = 0.0f;
 };
 
 } // namespace face_lock

@@ -24,6 +24,7 @@ struct FilterSettings {
   float target_x = 0.5f;
   float target_y = 0.5f;
   float zoom = 1.0f;
+  bool mirror_horizontal = false;
   EdgeHandling edge_handling = EdgeHandling::Transparent;
 
   float smoothing = 0.0f;
@@ -35,6 +36,7 @@ struct FilterSettings {
   StabilizationPreset stabilization_preset = StabilizationPreset::HardLock;
   SmoothingAlgorithm smoothing_algorithm = SmoothingAlgorithm::None;
   bool adaptive_smoothing = false;
+  bool responsive_motion_boost = false;
   float position_smoothing = 0.0f;
   float position_responsiveness = 1.0f;
   float motion_responsiveness = 1.0f;
@@ -69,6 +71,7 @@ struct FilterSettings {
   int detection_resolution = 640;
   int detection_interval = 1;
   int landmark_count = 68;
+  StabilizationGeometry stabilization_geometry = StabilizationGeometry::Rigid10;
   bool temporal_optimization = false;
 
   int lost_face_hold_ms = 500;
@@ -115,6 +118,7 @@ const char* to_string(OutputResolutionPreset v);
 const char* to_string(DiagnosticMode v);
 const char* to_string(SmoothingAlgorithm v);
 const char* to_string(StabilizationPreset v);
+const char* to_string(StabilizationGeometry v);
 
 EdgeHandling parse_edge_handling(std::string_view str);
 TrackingMode parse_tracking_mode(std::string_view str);
@@ -128,6 +132,7 @@ OutputResolutionPreset parse_output_resolution(std::string_view str);
 DiagnosticMode parse_diagnostic_mode(std::string_view str);
 SmoothingAlgorithm parse_smoothing_algorithm(std::string_view str);
 StabilizationPreset parse_stabilization_preset(std::string_view str);
+StabilizationGeometry parse_stabilization_geometry(std::string_view str);
 
 // Maps legacy setting key names (e.g. "lock_face_size" -> "lock_scale")
 std::string_view normalize_legacy_setting_key(std::string_view key);

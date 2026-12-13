@@ -14,14 +14,19 @@
 #include <plugin-support.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <numbers>
 #include <string>
+#include <thread>
 
 namespace face_lock {
 namespace {
@@ -135,6 +140,12 @@ struct DiagnosticSnapshot {
   bool tracker_ok = false;
   uint32_t detected_faces = 0;
   size_t landmark_count = 0;
+  uint32_t valid_landmarks = 0;
+  float effective_landmarks = 0.0f;
+  uint32_t rejected_landmarks = 0;
+  StabilizationGeometry geometry_mode = StabilizationGeometry::Rigid10;
+  std::array<float, 7> region_weights{};
+  double geometry_ms = 0.0;
   float quality = 0.0f;
   float anchor_confidence = 0.0f;
   Vec2 raw_anchor_px{};
@@ -152,6 +163,124 @@ struct DiagnosticSnapshot {
   std::string fallback_reason;
   double inference_ms = 0.0;
   double total_ms = 0.0;
+};
+
+struct AsyncDiagWriter {
+  struct LogEntry {
+    int level = LOG_INFO;
+    std::string msg;
+  };
+
+  ~AsyncDiagWriter() { stop_and_join(); }
+
+  void stop_and_join() {
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      stopping = true;
+    }
+    cv.notify_all();
+    if (worker.joinable()) {
+      worker.join();
+    }
+  }
+
+  void ensure_started() {
+    if (!started) {
+      started = true;
+      stopping = false;
+      worker = std::thread([this]() { run_loop(); });
+    }
+  }
+
+  void enqueue_log(int level, std::string msg) {
+    std::unique_lock<std::mutex> lk(mu, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    ensure_started();
+    if (log_q.size() >= 16) log_q.pop_front();
+    log_q.push_back({level, std::move(msg)});
+    cv.notify_one();
+  }
+
+  void enqueue_csv(std::string line) {
+    std::unique_lock<std::mutex> lk(mu, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    ensure_started();
+    if (csv_q.size() >= 512) csv_q.pop_front();
+    csv_q.push_back(std::move(line));
+    cv.notify_one();
+  }
+
+  void request_csv_close() {
+    if (!started) return;
+    std::unique_lock<std::mutex> lk(mu, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    close_csv_requested = true;
+    cv.notify_one();
+  }
+
+ private:
+  void run_loop() {
+    std::ofstream csv;
+    bool header_written = false;
+    for (;;) {
+      std::deque<LogEntry> logs;
+      std::deque<std::string> csvs;
+      bool do_close = false;
+      bool do_stop = false;
+      {
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [this]() {
+          return stopping || !log_q.empty() || !csv_q.empty() || close_csv_requested;
+        });
+        logs.swap(log_q);
+        csvs.swap(csv_q);
+        do_close = close_csv_requested;
+        close_csv_requested = false;
+        do_stop = stopping;
+      }
+
+      for (const auto& entry : logs) {
+        obs_log(entry.level, "%s", entry.msg.c_str());
+      }
+
+      if (!csvs.empty()) {
+        if (!csv.is_open()) {
+          const char* tmp = std::getenv("TEMP");
+          const std::string csv_path = std::string(tmp ? tmp : ".") + "\\obs-face-lock-diag.csv";
+          csv.open(csv_path, std::ios::out | std::ios::trunc);
+          header_written = false;
+        }
+        if (csv.is_open()) {
+          if (!header_written) {
+            csv << "tick,dt_ms,lm_model,geom_mode,valid_lm,eff_lm,rej_lm,geom_ms,"
+                   "raw_x,raw_y,filt_x,filt_y,yaw_deg,pitch_deg,roll_deg,"
+                   "residual,raw_scale,filt_scale,raw_rot,filt_rot,tx,ty,infer_ms,total_ms\n";
+            header_written = true;
+          }
+          for (const auto& line : csvs) {
+            csv << line;
+          }
+          csv.flush();
+        }
+      }
+
+      if ((do_close || do_stop) && csv.is_open()) {
+        csv.close();
+        header_written = false;
+      }
+
+      if (do_stop) break;
+    }
+  }
+
+  std::mutex mu;
+  std::condition_variable cv;
+  std::deque<LogEntry> log_q;
+  std::deque<std::string> csv_q;
+  bool close_csv_requested = false;
+  bool stopping = false;
+  bool started = false;
+  std::thread worker;
 };
 
 struct FaceLockFilter {
@@ -187,6 +316,8 @@ struct FaceLockFilter {
   uint64_t render_tick = 1;
   uint32_t last_source_w = 0;
   uint32_t last_source_h = 0;
+  int last_landmark_count = 0;
+  StabilizationGeometry last_geometry_mode = StabilizationGeometry::Rigid10;
 
   // Same-tick render cache
   uint64_t cached_render_tick = 0;
@@ -197,6 +328,7 @@ struct FaceLockFilter {
   uint32_t cached_out_h = 0;
   enum gs_color_space cached_source_space = GS_CS_SRGB;
   Transform cached_transform{};
+  FaceSample scratch_sample{};
   FaceSample last_sample{};
   Geometry last_geometry{};
   bool has_last_geometry = false;
@@ -207,8 +339,7 @@ struct FaceLockFilter {
 
   std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
   std::chrono::steady_clock::time_point last_log_time{};
-  std::ofstream diag_csv_;
-  bool diag_csv_header_written_ = false;
+  AsyncDiagWriter diag_writer;
   bool logged_runtime_error = false;
   bool is_d3d11 = false;
 
@@ -239,6 +370,7 @@ void filter_update(void* data, obs_data_t* settings) {
         (prev.stabilization_preset != next.stabilization_preset) ||
         (prev.smoothing_algorithm != next.smoothing_algorithm) ||
         (prev.adaptive_smoothing != next.adaptive_smoothing) ||
+        (prev.responsive_motion_boost != next.responsive_motion_boost) ||
         (prev.position_smoothing != next.position_smoothing) ||
         (prev.scale_smoothing != next.scale_smoothing) ||
         (prev.rotation_smoothing != next.rotation_smoothing) ||
@@ -251,10 +383,11 @@ void filter_update(void* data, obs_data_t* settings) {
   }
   if (smoothing_changed) {
     obs_log(LOG_INFO,
-            "[settings] preset=%s mode=%s algo=%s adaptive=%d pos_sm=%.0f%% (fc=%.2fHz) "
+            "[settings] preset=%s mode=%s algo=%s adaptive=%d boost=%d pos_sm=%.0f%% (fc=%.2fHz) "
             "scale_sm=%.0f%% (fc=%.2fHz) rot_sm=%.0f%% (fc=%.2fHz) resp=%.0f%%",
             to_string(next.stabilization_preset), to_string(next.tracking_mode),
             to_string(next.smoothing_algorithm), next.adaptive_smoothing ? 1 : 0,
+            next.responsive_motion_boost ? 1 : 0,
             next.position_smoothing * 100.0f,
             position_smoothing_to_min_cutoff_hz(next.position_smoothing),
             next.scale_smoothing * 100.0f,
@@ -368,9 +501,7 @@ void filter_destroy(void* data) {
   }
   obs_leave_graphics();
 
-  if (filter->diag_csv_.is_open()) {
-    filter->diag_csv_.close();
-  }
+  filter->diag_writer.stop_and_join();
 
   delete filter;
 }
@@ -463,38 +594,43 @@ void log_diagnostics_if_needed(FaceLockFilter* filter,
   if (periodic) filter->last_log_time = now;
 
   const auto& caps = MaxineSdkLoader::instance().capabilities();
-  obs_log(force_error_log ? LOG_WARNING : LOG_INFO,
-          "[diag] sdk=%s avail=%d adapter=\"%s\" src=%ux%u (%s/%s) det=%ux%u(BGRA_UNORM) "
-          "out=%ux%u(%s) interop=%d(fmt=%d,st=%d) nvar=%d(st=%d) faces=%u lm=%zu "
-          "qual=%.3f ypr=(%.1f,%.1f,%.1f) res=%.3f sv=%d rv=%d "
-          "raw=(%.1f,%.1f) filt=(%.1f,%.1f) pos_fc=%.2f(a=%.3f) scl_raw=%.3f scl_filt=%.3f(fc=%.2f,h=%d) "
-          "rot_filt=%.2fdeg(fc=%.2f,h=%d) D=(%.1f,%.1f) dt=%.1fms inits=%u resets=%u(%s) "
-          "state=%s fallback=\"%s\" infer=%.2fms total=%.2fms",
-          caps.sdk_version.c_str(), caps.available ? 1 : 0,
-          filter->interop.adapter_name().c_str(),
-          diag.src_w, diag.src_h, color_space_name(diag.source_space),
-          color_format_name(diag.capture_format),
-          diag.det_w, diag.det_h,
-          diag.out_w, diag.out_h, color_space_name(diag.output_space),
-          diag.interop_ok ? 1 : 0, static_cast<int>(filter->interop.last_dxgi_format()),
-          static_cast<int>(filter->interop.last_nvcv_status()),
-          diag.tracker_ok ? 1 : 0, static_cast<int>(filter->tracker.last_status()),
-          diag.detected_faces, diag.landmark_count,
-          diag.quality, diag.yaw_deg, diag.pitch_deg, diag.roll_deg,
-          diag.fitting_residual, diag.scale_valid ? 1 : 0, diag.rotation_valid ? 1 : 0,
-          diag.src_anchor_px.x, diag.src_anchor_px.y,
-          diag.motion.anchor_px.x, diag.motion.anchor_px.y,
-          diag.motion.pos_diag.effective_cutoff_hz, diag.motion.pos_diag.alpha,
-          diag.motion.scale_diag.raw, diag.motion.scale_correction,
-          diag.motion.scale_diag.effective_cutoff_hz, diag.motion.scale_diag.held ? 1 : 0,
-          diag.motion.theta_rad * (180.0f / std::numbers::pi_v<float>),
-          diag.motion.rot_diag.effective_cutoff_hz, diag.motion.rot_diag.held ? 1 : 0,
-          diag.xform.translation.x, diag.xform.translation.y,
-          diag.motion.dt_sec * 1000.0f, diag.motion.init_count, diag.motion.reset_count,
-          diag.motion.last_reset_reason.c_str(),
-          tracking_state_name(diag.state),
-          diag.fallback_reason.c_str(),
-          diag.inference_ms, diag.total_ms);
+  char buf[1536];
+  std::snprintf(
+      buf, sizeof(buf),
+      "[diag] sdk=%s avail=%d adapter=\"%s\" src=%ux%u (%s/%s) det=%ux%u(BGRA_UNORM) "
+      "out=%ux%u(%s) interop=%d(fmt=%d,st=%d) nvar=%d(st=%d) faces=%u lm=%zu geom=%s(val=%u,eff=%.1f,rej=%u,%.3fms) "
+      "qual=%.3f ypr=(%.1f,%.1f,%.1f) res=%.3f sv=%d rv=%d "
+      "raw=(%.1f,%.1f) filt=(%.1f,%.1f) pos_fc=%.2f(a=%.3f) scl_raw=%.3f scl_filt=%.3f(fc=%.2f,h=%d) "
+      "rot_filt=%.2fdeg(fc=%.2f,h=%d) D=(%.1f,%.1f) dt=%.1fms inits=%u resets=%u(%s) "
+      "state=%s fallback=\"%s\" infer=%.2fms total=%.2fms",
+      caps.sdk_version.c_str(), caps.available ? 1 : 0,
+      filter->interop.adapter_name().c_str(),
+      diag.src_w, diag.src_h, color_space_name(diag.source_space),
+      color_format_name(diag.capture_format),
+      diag.det_w, diag.det_h,
+      diag.out_w, diag.out_h, color_space_name(diag.output_space),
+      diag.interop_ok ? 1 : 0, static_cast<int>(filter->interop.last_dxgi_format()),
+      static_cast<int>(filter->interop.last_nvcv_status()),
+      diag.tracker_ok ? 1 : 0, static_cast<int>(filter->tracker.last_status()),
+      diag.detected_faces, diag.landmark_count,
+      to_string(diag.geometry_mode), diag.valid_landmarks, diag.effective_landmarks,
+      diag.rejected_landmarks, diag.geometry_ms,
+      diag.quality, diag.yaw_deg, diag.pitch_deg, diag.roll_deg,
+      diag.fitting_residual, diag.scale_valid ? 1 : 0, diag.rotation_valid ? 1 : 0,
+      diag.src_anchor_px.x, diag.src_anchor_px.y,
+      diag.motion.anchor_px.x, diag.motion.anchor_px.y,
+      diag.motion.pos_diag.effective_cutoff_hz, diag.motion.pos_diag.alpha,
+      diag.motion.scale_diag.raw, diag.motion.scale_correction,
+      diag.motion.scale_diag.effective_cutoff_hz, diag.motion.scale_diag.held ? 1 : 0,
+      diag.motion.theta_rad * (180.0f / std::numbers::pi_v<float>),
+      diag.motion.rot_diag.effective_cutoff_hz, diag.motion.rot_diag.held ? 1 : 0,
+      diag.xform.translation.x, diag.xform.translation.y,
+      diag.motion.dt_sec * 1000.0f, diag.motion.init_count, diag.motion.reset_count,
+      diag.motion.last_reset_reason.c_str(),
+      tracking_state_name(diag.state),
+      diag.fallback_reason.c_str(),
+      diag.inference_ms, diag.total_ms);
+  filter->diag_writer.enqueue_log(force_error_log ? LOG_WARNING : LOG_INFO, buf);
 }
 
 Transform run_same_frame_tracking(FaceLockFilter* filter,
@@ -594,7 +730,7 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
       diag.interop_ok = true;
       const auto t_inf0 = std::chrono::steady_clock::now();
       const FrameKey fk{filter->epoch, filter->render_tick, src_w, src_h};
-      FaceSample sample{};
+      FaceSample& sample = filter->scratch_sample;
       if (filter->tracker.run(filter->interop.bgr_image(), src_w, src_h, fk, timestamp_ns,
                               sample, &err)) {
         diag.inference_ms =
@@ -603,17 +739,20 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
         diag.detected_faces = sample.detected_faces;
         diag.landmark_count = sample.landmarks_px.size();
         diag.quality = sample.quality;
-        filter->last_sample = sample;
+        std::swap(filter->last_sample, sample);
         filter->logged_runtime_error = false;
         filter->runtime_status.backend_message = loader.capabilities().status_message;
 
-        geom = extract_face_geometry(sample, s.tracking_anchor, 0.15f);
+        const bool need_weights =
+            s.debug_overlay || s.diagnostic_mode == DiagnosticMode::LandmarkOverlay;
+        geom = extract_face_geometry(filter->last_sample, s.tracking_anchor, 0.15f,
+                                     s.stabilization_geometry, need_weights);
         has_geom = geom.valid;
         filter->last_geometry = geom;
         filter->has_last_geometry = has_geom;
         if (!has_geom) {
           diag.fallback_reason =
-              (sample.quality < 0.15f) ? "low_landmark_confidence" : "invalid_landmarks";
+              (filter->last_sample.quality < 0.15f) ? "low_landmark_confidence" : "invalid_landmarks";
         }
       } else {
         diag.fallback_reason = err;
@@ -658,6 +797,12 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
     diag.fitting_residual = geom.fitting_residual;
     diag.scale_valid = geom.scale_valid;
     diag.rotation_valid = geom.rotation_valid;
+    diag.geometry_mode = geom.geometry_mode;
+    diag.valid_landmarks = geom.valid_landmarks;
+    diag.effective_landmarks = geom.effective_landmarks;
+    diag.rejected_landmarks = geom.rejected_landmarks;
+    diag.region_weights = geom.region_weights;
+    diag.geometry_ms = geom.geometry_ms;
   }
 
   const float base_scale = compute_base_scale(src_w, src_h, out_w, out_h);
@@ -668,7 +813,8 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
       filter->epoch, timestamp_ns, src_w, src_h,
       has_geom && geom.position_valid, geom.anchor_px,
       scale_res.valid || scale_res.held, scale_res.correction,
-      roll_res.valid || roll_res.held, roll_res.theta_rad, s);
+      roll_res.valid || roll_res.held, roll_res.theta_rad, s,
+      geom.position_confidence);
   diag.motion = motion;
   diag.state = motion.state;
 
@@ -692,30 +838,22 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
 
   if (s.diagnostic_csv_export) {
-    if (!filter->diag_csv_.is_open()) {
-      const char* tmp = std::getenv("TEMP");
-      const std::string csv_path = std::string(tmp ? tmp : ".") + "\\obs-face-lock-diag.csv";
-      filter->diag_csv_.open(csv_path, std::ios::out | std::ios::trunc);
-      filter->diag_csv_header_written_ = false;
+    char csv_line[512];
+    const int n = std::snprintf(
+        csv_line, sizeof(csv_line),
+        "%llu,%.4f,%zu,%s,%u,%.4f,%u,%.4f,%.3f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%.6f,%.5f,%.5f,%.6f,%.6f,%.3f,%.3f,%.4f,%.4f\n",
+        static_cast<unsigned long long>(filter->render_tick),
+        motion.dt_sec * 1000.0f, diag.landmark_count, to_string(diag.geometry_mode),
+        diag.valid_landmarks, diag.effective_landmarks, diag.rejected_landmarks, diag.geometry_ms,
+        diag.src_anchor_px.x, diag.src_anchor_px.y, motion.anchor_px.x, motion.anchor_px.y,
+        diag.yaw_deg, diag.pitch_deg, diag.roll_deg, diag.fitting_residual,
+        scale_res.correction, motion.scale_correction, roll_res.theta_rad, motion.theta_rad,
+        xform.translation.x, xform.translation.y, diag.inference_ms, diag.total_ms);
+    if (n > 0) {
+      filter->diag_writer.enqueue_csv(std::string(csv_line, static_cast<size_t>(std::min<int>(n, sizeof(csv_line) - 1))));
     }
-    if (filter->diag_csv_.is_open()) {
-      if (!filter->diag_csv_header_written_) {
-        filter->diag_csv_ << "tick,dt_ms,raw_x,raw_y,filt_x,filt_y,yaw_deg,pitch_deg,roll_deg,"
-                             "residual,raw_scale,filt_scale,raw_rot,filt_rot,tx,ty,infer_ms,total_ms\n";
-        filter->diag_csv_header_written_ = true;
-      }
-      filter->diag_csv_ << filter->render_tick << "," << (motion.dt_sec * 1000.0f) << ","
-                        << diag.src_anchor_px.x << "," << diag.src_anchor_px.y << ","
-                        << motion.anchor_px.x << "," << motion.anchor_px.y << ","
-                        << diag.yaw_deg << "," << diag.pitch_deg << "," << diag.roll_deg << ","
-                        << diag.fitting_residual << ","
-                        << scale_res.correction << "," << motion.scale_correction << ","
-                        << roll_res.theta_rad << "," << motion.theta_rad << ","
-                        << xform.translation.x << "," << xform.translation.y << ","
-                        << diag.inference_ms << "," << diag.total_ms << "\n";
-    }
-  } else if (filter->diag_csv_.is_open()) {
-    filter->diag_csv_.close();
+  } else {
+    filter->diag_writer.request_csv_close();
   }
 
   log_diagnostics_if_needed(filter, s, diag, error_transition);
@@ -754,10 +892,24 @@ void draw_debug_overlay(const FaceLockFilter* filter,
                         std::abs(p1.x - p0.x), std::abs(p1.y - p0.y)};
     draw_rect_outline(solid, color_param, out_box, 2.0f, 1.0f, 0.85f, 0.0f, 0.9f);
 
-    for (const Vec2& pt : filter->last_sample.landmarks_px) {
-      const Vec2 out_pt = apply_forward(xform, pt);
-      draw_solid_rect(solid, color_param, out_pt.x - 1.5f, out_pt.y - 1.5f, 3.0f, 3.0f,
-                      0.2f, 0.85f, 1.0f, 0.9f);
+    const auto& weights = filter->last_geometry.landmark_weights;
+    const bool has_weights = (weights.size() == filter->last_sample.landmarks_px.size());
+    for (size_t i = 0; i < filter->last_sample.landmarks_px.size(); ++i) {
+      const Vec2 out_pt = apply_forward(xform, filter->last_sample.landmarks_px[i]);
+      float r = 0.2f, g = 0.85f, b = 1.0f, a = 0.9f;
+      if (has_weights) {
+        const float w = weights[i];
+        if (w >= 0.60f) {
+          r = 0.15f; g = 0.95f; b = 0.25f; a = 0.95f;
+        } else if (w >= 0.20f) {
+          r = 1.00f; g = 0.85f; b = 0.15f; a = 0.92f;
+        } else if (w >= 0.02f) {
+          r = 1.00f; g = 0.45f; b = 0.10f; a = 0.85f;
+        } else {
+          r = 0.90f; g = 0.20f; b = 0.20f; a = 0.65f;
+        }
+      }
+      draw_solid_rect(solid, color_param, out_pt.x - 1.5f, out_pt.y - 1.5f, 3.0f, 3.0f, r, g, b, a);
     }
   }
 
@@ -822,6 +974,33 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
     filter->cached_render_tick = 0;
   }
 
+  const int req_lm = (s.landmark_count == 126) ? 126 : 68;
+  if (filter->last_landmark_count != 0 && filter->last_landmark_count != req_lm) {
+    ++filter->epoch;
+    filter->scale_ctrl.reset();
+    filter->roll_ctrl.reset();
+    filter->motion_ctrl.reset(filter->epoch, "landmark_model_changed");
+    filter->last_sample = {};
+    filter->last_geometry = {};
+    filter->has_last_geometry = false;
+    filter->cached_render_tick = 0;
+    filter->frame_counter = 0;
+    obs_log(LOG_INFO,
+            "[tracker] Landmark model changed (%d -> %d points); resetting tracking state",
+            filter->last_landmark_count, req_lm);
+  }
+  filter->last_landmark_count = req_lm;
+
+  if (filter->last_geometry_mode != s.stabilization_geometry) {
+    filter->last_geometry_mode = s.stabilization_geometry;
+    filter->last_geometry = {};
+    filter->has_last_geometry = false;
+    filter->cached_render_tick = 0;
+    filter->frame_counter = 0;
+    obs_log(LOG_INFO, "[tracker] Stabilization geometry changed -> %s",
+            to_string(s.stabilization_geometry));
+  }
+
   const auto [out_w, out_h] = resolve_output_dimensions(s, src_w, src_h);
   if (out_w == 0 || out_h == 0) {
     obs_source_skip_video_filter(filter->context);
@@ -841,41 +1020,9 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
     }
   }
 
-  // Capture upstream filter chain output into owned full-res texrender in source color space
-  gs_texrender_reset(filter->capture_texrender);
-  gs_blend_state_push();
-  gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
-
-  bool captured = false;
-  if (gs_texrender_begin_with_color_space(filter->capture_texrender, src_w, src_h, source_space)) {
-    const uint32_t parent_flags = obs_source_get_output_flags(target);
-    const bool custom_draw = (parent_flags & OBS_SOURCE_CUSTOM_DRAW) != 0;
-    const bool async = (parent_flags & OBS_SOURCE_ASYNC) != 0;
-
-    struct vec4 clear_color{};
-    gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
-    gs_ortho(0.0f, static_cast<float>(src_w), 0.0f, static_cast<float>(src_h), -100.0f, 100.0f);
-
-    if (target == parent && !custom_draw && !async) {
-      obs_source_default_render(target);
-    } else {
-      obs_source_video_render(target);
-    }
-
-    gs_texrender_end(filter->capture_texrender);
-    captured = true;
-  }
-  gs_blend_state_pop();
-
-  gs_texture_t* src_tex =
-      captured ? gs_texrender_get_texture(filter->capture_texrender) : nullptr;
-  if (!src_tex) {
-    obs_source_skip_video_filter(filter->context);
-    return;
-  }
-
-  Transform xform{};
+  gs_texture_t* cached_tex = gs_texrender_get_texture(filter->capture_texrender);
   const bool cache_hit =
+      (cached_tex != nullptr) &&
       (filter->cached_render_tick == filter->render_tick) &&
       (filter->cached_settings_version == s_ver) &&
       (filter->cached_src_w == src_w) && (filter->cached_src_h == src_h) &&
@@ -883,9 +1030,44 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
       (filter->cached_source_space == source_space) &&
       filter->cached_transform.valid;
 
+  gs_texture_t* src_tex = nullptr;
+  Transform xform{};
   if (cache_hit) {
+    src_tex = cached_tex;
     xform = filter->cached_transform;
   } else {
+    // Capture upstream filter chain output into owned full-res texrender in source color space
+    gs_texrender_reset(filter->capture_texrender);
+    gs_blend_state_push();
+    gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
+
+    bool captured = false;
+    if (gs_texrender_begin_with_color_space(filter->capture_texrender, src_w, src_h, source_space)) {
+      const uint32_t parent_flags = obs_source_get_output_flags(target);
+      const bool custom_draw = (parent_flags & OBS_SOURCE_CUSTOM_DRAW) != 0;
+      const bool async = (parent_flags & OBS_SOURCE_ASYNC) != 0;
+
+      struct vec4 clear_color{};
+      gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
+      gs_ortho(0.0f, static_cast<float>(src_w), 0.0f, static_cast<float>(src_h), -100.0f, 100.0f);
+
+      if (target == parent && !custom_draw && !async) {
+        obs_source_default_render(target);
+      } else {
+        obs_source_video_render(target);
+      }
+
+      gs_texrender_end(filter->capture_texrender);
+      captured = true;
+    }
+    gs_blend_state_pop();
+
+    src_tex = captured ? gs_texrender_get_texture(filter->capture_texrender) : nullptr;
+    if (!src_tex) {
+      obs_source_skip_video_filter(filter->context);
+      return;
+    }
+
     DiagnosticSnapshot diag{};
     xform = run_same_frame_tracking(filter, src_tex, src_w, src_h, out_w, out_h,
                                     source_space, capture_format, s, diag);

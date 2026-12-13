@@ -135,9 +135,20 @@ bool LandmarkTracker::run(NvCVImage* gpu_bgr_image,
                           int64_t timestamp_ns,
                           FaceSample& out_sample,
                           std::string* error_out) {
-  out_sample = FaceSample{};
+  // Reset scalar fields in-place so vector capacities are reused across frames
+  out_sample.id = 0;
   out_sample.frame = frame_key;
   out_sample.timestamp_ns = timestamp_ns;
+  out_sample.box_px = {};
+  out_sample.landmarks_px.clear();
+  out_sample.confidence.clear();
+  out_sample.pose.reset();
+  out_sample.quality = 0.0f;
+  out_sample.detected_faces = 0;
+  out_sample.inference_width = 0;
+  out_sample.inference_height = 0;
+  out_sample.nvar_status = 0;
+  out_sample.valid = false;
 
   if (!initialized_ || !loader_ || !gpu_bgr_image || gpu_bgr_image->width == 0 ||
       gpu_bgr_image->height == 0 || src_w == 0 || src_h == 0) {
@@ -192,7 +203,7 @@ bool LandmarkTracker::run(NvCVImage* gpu_bgr_image,
 
   out_sample.quality = avg_conf;
   out_sample.detected_faces = bboxes_out_.num_boxes;
-  out_sample.confidence = confidences_raw_;
+  out_sample.confidence.assign(confidences_raw_.begin(), confidences_raw_.end());
   out_sample.landmarks_px.resize(landmarks_raw_.size());
   for (size_t i = 0; i < landmarks_raw_.size(); ++i) {
     out_sample.landmarks_px[i] = {landmarks_raw_[i].x * sx, landmarks_raw_[i].y * sy};
