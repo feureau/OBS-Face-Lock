@@ -89,3 +89,22 @@ These controls (`multi_person`, `target_selection`, `max_tracked_people`) are pr
 | **Show Debug Overlay** | `debug_overlay` | Checkbox (`bool`) | `false` | Draws bbox, weight-colored landmarks (green/yellow/orange/red), target (cyan), and anchor (green/red) on GPU output |
 | **Enable Detailed Diagnostics Logging** | `performance_logging` | Checkbox (`bool`) | `false` | Rate-limited `[diag]` output every 2 seconds in OBS log |
 | **Export Telemetry CSV** | `diagnostic_csv_export` | Checkbox (`bool`) | `false` | Writes per-frame telemetry to `%TEMP%\obs-face-lock-diag.csv` |
+
+---
+
+## 7. Facial Reshaping (FX1–FX3)
+
+| UI Label | Internal Key | Range / Options | Factory Default | Notes |
+|---|---|---|---|---|
+| **Enable Facial Reshaping** | `fx_reshape_enabled` | Checkbox (`bool`) | `false` | Disabled by default; bypasses `DrawReshape` shader pass when off |
+| **Master Reshaping Strength (%)** | `fx_reshape_strength` | `0–100%` | `100%` | Global multiplier for all reshaping sliders |
+| **Eye Size (%)** | `fx_eye_size` | `-100% to +100%` | `0%` | Visible when `Independent Eye Adjustment` is off |
+| **Independent Eye Adjustment** | `fx_eye_independent` | Checkbox (`bool`) | `false` | Enables separate anatomical Left/Right Eye Size sliders |
+| **Left Eye Size (%)** | `fx_eye_left_size` | `-100% to +100%` | `0%` | Anatomical left eye (viewer-right on unmirrored image) |
+| **Right Eye Size (%)** | `fx_eye_right_size` | `-100% to +100%` | `0%` | Anatomical right eye (viewer-left on unmirrored image) |
+| **Nose Size (%)** | `fx_nose_size` | `-100% to +100%` | `0%` | Overall nasal scaling |
+| **Nose Width (%)** | `fx_nose_width` | `-100% to +100%` | `0%` | Lateral nasal width adjustment |
+| **Nose Length (%)** | `fx_nose_length` | `-100% to +100%` | `0%` | Vertical nasal length adjustment |
+| **Face Width (%)** | `fx_face_width` | `-100% to +100%` | `0%` | Combined cheek + lower-face slimming/widening |
+| **Cheek Width (%)** | `fx_cheek_width` | `-100% to +100%` | `0%` | Upper/mid-cheek contour adjustment |
+| **Lower Face Width (%)** | `fx_lower_face_width` | `-100% to +100%` | `0%` | Jaw contour adjustment (speech-attenuated) |

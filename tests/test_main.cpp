@@ -1,8 +1,11 @@
+#include "effects/effect-stack.hpp"
 #include "filter/settings.hpp"
 #include "tracking/edge-solver.hpp"
 #include "tracking/face-geometry.hpp"
 #include "tracking/landmark-anchor.hpp"
+#include "tracking/landmark-mapping.hpp"
 #include "tracking/motion-filter.hpp"
+#include "tracking/tracking-frame.hpp"
 #include "tracking/transform.hpp"
 #include "tracking/types.hpp"
 
@@ -1118,6 +1121,160 @@ void test_stabilization_geometry_modes_and_benchmarks() {
   }
 }
 
+void test_fx0_to_fx3_infrastructure_and_math() {
+  // 1. Default settings: all FX disabled/neutral
+  FilterSettings def{};
+  check(!def.fx_reshape_enabled, "FX0: fx_reshape_enabled defaults to false");
+  check(def.fx_eye_size == 0.0f && def.fx_nose_size == 0.0f && def.fx_face_width == 0.0f,
+        "FX0: all reshaping sliders default to 0");
+
+  // 2. Semantic landmark mapping for both 68-pt and 126-pt models
+  const FaceSample fs68 = make_synthetic_68_sample(
+      0.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f, 77, 0.0f, false);
+  const SemanticLandmarks sem68 = extract_semantic_landmarks(fs68);
+  check(sem68.valid && sem68.right_eye.valid && sem68.left_eye.valid &&
+            sem68.nose.valid && sem68.contour.valid,
+        "FX0: 68-pt semantic landmark extraction valid");
+  check(sem68.right_eye.center.x < sem68.left_eye.center.x,
+        "FX0: anatomical right eye is viewer-left on unmirrored image");
+
+  FaceSample fs126{};
+  fs126.valid = true;
+  fs126.quality = 0.90f;
+  fs126.pose = fs68.pose;
+  fs126.box_px = fs68.box_px;
+  fs126.landmarks_px.assign(126, {0.0f, 0.0f});
+  fs126.confidence.assign(126, 0.92f);
+  for (size_t i = 0; i < 68; ++i) {
+    fs126.landmarks_px[map_canonical_index(i, 126)] = fs68.landmarks_px[i];
+  }
+  const SemanticLandmarks sem126 = extract_semantic_landmarks(fs126);
+  check(sem126.valid && std::abs(sem126.right_eye.center.x - sem68.right_eye.center.x) < 0.01f &&
+            std::abs(sem126.nose.center.y - sem68.nose.center.y) < 0.01f,
+        "FX0: 126-pt semantic mapping matches 68-pt coordinates");
+
+  // 3. EffectStack bypass when disabled or neutral
+  FaceTrackingFrame frame{};
+  frame.frame_id = 1;
+  frame.source_width = 1920;
+  frame.source_height = 1080;
+  frame.faces.resize(1);
+  frame.faces[0].sample = &fs68;
+  frame.faces[0].geometry = extract_face_geometry(fs68, TrackingAnchor::WeightedLandmarks);
+  frame.faces[0].semantic = sem68;
+  frame.faces[0].landmarks_valid = true;
+  frame.faces[0].pose_valid = true;
+
+  EffectStack stack;
+  FrameTiming timing{16'666'667LL, 1.0f / 60.0f, 1, 1};
+  stack.update(frame, timing, def);
+  check(!stack.reshape_params().active, "FX0: EffectStack bypasses when disabled");
+
+  FilterSettings neutral_en = def;
+  neutral_en.fx_reshape_enabled = true;
+  stack.update(frame, timing, neutral_en);
+  check(!stack.reshape_params().active, "FX0: EffectStack bypasses when enabled with 0% sliders");
+
+  // 4. FX1 Eye enlargement vs reduction & independent eye controls
+  FilterSettings s_eye = neutral_en;
+  s_eye.fx_eye_size = 0.80f;
+  stack.update(frame, timing, s_eye);
+  const auto& rp_eye = stack.reshape_params();
+  check(rp_eye.active && rp_eye.eyes_active && !rp_eye.nose_active && !rp_eye.face_width_active,
+        "FX1: Eye enlargement activates eyes only");
+  check(rp_eye.right_eye.log_gain > 0.20f && rp_eye.left_eye.log_gain > 0.20f,
+        "FX1: Positive eye size produces positive log gain");
+
+  // Inverse sampling for enlargement must sample closer to eye center
+  const Vec2 sample_pt{sem68.right_eye.center.x + 15.0f, sem68.right_eye.center.y};
+  const Vec2 inv_enlarge = apply_inverse_reshape_px(sample_pt, rp_eye);
+  check((inv_enlarge.x - sem68.right_eye.center.x) < 15.0f &&
+            (inv_enlarge.x - sem68.right_eye.center.x) > 0.0f,
+        "FX1: Enlargement inverse warp pulls source sample inward monotonically");
+
+  FilterSettings s_eye_ind = neutral_en;
+  s_eye_ind.fx_eye_independent = true;
+  s_eye_ind.fx_eye_left_size = 0.70f;
+  s_eye_ind.fx_eye_right_size = -0.60f;
+  stack.reset();
+  stack.update(frame, timing, s_eye_ind);
+  check(stack.reshape_params().left_eye.log_gain > 0.15f &&
+            stack.reshape_params().right_eye.log_gain < -0.15f,
+        "FX1: Independent eye controls support opposite signs");
+
+  // 5. FX2 Nose reshaping (size, width, length)
+  FilterSettings s_nose = neutral_en;
+  s_nose.fx_nose_width = -0.80f;
+  s_nose.fx_nose_length = 0.70f;
+  stack.reset();
+  stack.update(frame, timing, s_nose);
+  const auto& rp_nose = stack.reshape_params();
+  check(rp_nose.active && rp_nose.nose_active &&
+            rp_nose.nose.log_gain_x < -0.15f && rp_nose.nose.log_gain_y > 0.15f,
+        "FX2: Anisotropic nose width (-) and length (+) gains valid");
+
+  // 6. FX3 Face slimming & background preservation + foldover-free Jacobian check
+  FilterSettings s_face = neutral_en;
+  s_face.fx_face_width = -0.90f;
+  s_face.fx_eye_size = 0.70f;
+  s_face.fx_nose_size = -0.50f;
+  stack.reset();
+  stack.update(frame, timing, s_face);
+  const auto rp_all = stack.reshape_params();
+  check(rp_all.active && rp_all.eyes_active && rp_all.nose_active && rp_all.face_width_active,
+        "FX3: Combined FX1 + FX2 + FX3 active simultaneously");
+
+  // Background point far outside face contour must have zero displacement
+  const Vec2 bg_pt{150.0f, 150.0f};
+  const Vec2 bg_inv = apply_inverse_reshape_px(bg_pt, rp_all);
+  check(std::hypot(bg_inv.x - bg_pt.x, bg_inv.y - bg_pt.y) < 1e-4f,
+        "FX3: Background pixels outside facial contour have zero distortion");
+
+  // Dense Jacobian determinant check over the face bounding region (must be > 0 everywhere)
+  bool foldover = false;
+  const float eps = 1.0f;
+  for (int y = 380; y <= 820; y += 8) {
+    for (int x = 760; x <= 1160; x += 8) {
+      const Vec2 p{static_cast<float>(x), static_cast<float>(y)};
+      const Vec2 px1 = apply_inverse_reshape_px({p.x + eps, p.y}, rp_all);
+      const Vec2 px0 = apply_inverse_reshape_px({p.x - eps, p.y}, rp_all);
+      const Vec2 py1 = apply_inverse_reshape_px({p.x, p.y + eps}, rp_all);
+      const Vec2 py0 = apply_inverse_reshape_px({p.x, p.y - eps}, rp_all);
+      const float dudx = (px1.x - px0.x) / (2.0f * eps);
+      const float dudy = (py1.x - py0.x) / (2.0f * eps);
+      const float dvdx = (px1.y - px0.y) / (2.0f * eps);
+      const float dvdy = (py1.y - py0.y) / (2.0f * eps);
+      const float det = dudx * dvdy - dudy * dvdx;
+      if (!std::isfinite(det) || det <= 0.05f) {
+        foldover = true;
+      }
+    }
+  }
+  check(!foldover, "FX1-FX3: Combined inverse warp Jacobian determinant > 0.05 everywhere (no foldover)");
+
+  // 7. Pose attenuation at yaw=55 deg & tracking loss fade
+  const FaceSample fs_yaw55 = make_synthetic_68_sample(
+      55.0f, 0.0f, 0.0f, 200.0f, {960.0f, 540.0f}, 0.0f, 0.0f, 0.0f, 88, 0.0f, false);
+  FaceTrackingFrame f_yaw = frame;
+  f_yaw.faces[0].sample = &fs_yaw55;
+  f_yaw.faces[0].geometry = extract_face_geometry(fs_yaw55, TrackingAnchor::WeightedLandmarks);
+  f_yaw.faces[0].semantic = extract_semantic_landmarks(fs_yaw55);
+  stack.reset();
+  stack.update(f_yaw, timing, s_face);
+  check(std::abs(stack.reshape_params().left_eye.log_gain) <
+            std::abs(stack.reshape_params().right_eye.log_gain),
+        "FX1: Far-side occluded eye is attenuated at yaw=55 deg");
+
+  FaceTrackingFrame f_lost = frame;
+  f_lost.faces.clear();
+  for (int i = 0; i < 15; ++i) {
+    stack.update(f_lost, timing, s_face);
+  }
+  check(std::abs(stack.reshape_params().right_eye.log_gain) <
+            std::abs(rp_all.right_eye.log_gain) * 0.25f,
+        "FX0-FX3: Tracking loss smoothly fades deformation");
+}
+
 } // namespace
 
 int main() {
@@ -1134,6 +1291,7 @@ int main() {
   test_horizontal_mirroring();
   test_responsive_lock_vs_balanced_lock();
   test_stabilization_geometry_modes_and_benchmarks();
+  test_fx0_to_fx3_infrastructure_and_math();
 
   if (g_failures > 0) {
     std::cerr << "FAILED: " << g_failures << " check(s) failed.\n";

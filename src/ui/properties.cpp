@@ -122,6 +122,18 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
   set_visible(props, "output_width", custom_out);
   set_visible(props, "output_height", custom_out);
 
+  set_visible(props, "fx_reshape_strength", s.fx_reshape_enabled);
+  set_visible(props, "fx_eye_size", s.fx_reshape_enabled && !s.fx_eye_independent);
+  set_visible(props, "fx_eye_independent", s.fx_reshape_enabled);
+  set_visible(props, "fx_eye_left_size", s.fx_reshape_enabled && s.fx_eye_independent);
+  set_visible(props, "fx_eye_right_size", s.fx_reshape_enabled && s.fx_eye_independent);
+  set_visible(props, "fx_nose_size", s.fx_reshape_enabled);
+  set_visible(props, "fx_nose_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_nose_length", s.fx_reshape_enabled);
+  set_visible(props, "fx_face_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_cheek_width", s.fx_reshape_enabled);
+  set_visible(props, "fx_lower_face_width", s.fx_reshape_enabled);
+
   const bool return_action = (s.lost_face_action == LostFaceAction::ReturnToBaseline);
   set_visible(props, "lost_face_return_ms", return_action);
 
@@ -191,6 +203,18 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_int(settings, "landmark_count", def.landmark_count);
   obs_data_set_default_string(settings, "stabilization_geometry", to_string(def.stabilization_geometry));
   obs_data_set_default_bool(settings, "temporal_optimization", def.temporal_optimization);
+  obs_data_set_default_bool(settings, "fx_reshape_enabled", def.fx_reshape_enabled);
+  obs_data_set_default_double(settings, "fx_reshape_strength", def.fx_reshape_strength * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_size", def.fx_eye_size * 100.0);
+  obs_data_set_default_bool(settings, "fx_eye_independent", def.fx_eye_independent);
+  obs_data_set_default_double(settings, "fx_eye_left_size", def.fx_eye_left_size * 100.0);
+  obs_data_set_default_double(settings, "fx_eye_right_size", def.fx_eye_right_size * 100.0);
+  obs_data_set_default_double(settings, "fx_nose_size", def.fx_nose_size * 100.0);
+  obs_data_set_default_double(settings, "fx_nose_width", def.fx_nose_width * 100.0);
+  obs_data_set_default_double(settings, "fx_nose_length", def.fx_nose_length * 100.0);
+  obs_data_set_default_double(settings, "fx_face_width", def.fx_face_width * 100.0);
+  obs_data_set_default_double(settings, "fx_cheek_width", def.fx_cheek_width * 100.0);
+  obs_data_set_default_double(settings, "fx_lower_face_width", def.fx_lower_face_width * 100.0);
   obs_data_set_default_int(settings, "lost_face_hold_ms", def.lost_face_hold_ms);
   obs_data_set_default_string(settings, "lost_face_action", to_string(def.lost_face_action));
   obs_data_set_default_int(settings, "lost_face_return_ms", def.lost_face_return_ms);
@@ -258,6 +282,18 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.landmark_count = static_cast<int>(obs_data_get_int(settings, "landmark_count"));
   s.stabilization_geometry = parse_stabilization_geometry(obs_data_get_string(settings, "stabilization_geometry"));
   s.temporal_optimization = obs_data_get_bool(settings, "temporal_optimization");
+  s.fx_reshape_enabled = obs_data_get_bool(settings, "fx_reshape_enabled");
+  s.fx_reshape_strength = static_cast<float>(obs_data_get_double(settings, "fx_reshape_strength") * 0.01);
+  s.fx_eye_size = static_cast<float>(obs_data_get_double(settings, "fx_eye_size") * 0.01);
+  s.fx_eye_independent = obs_data_get_bool(settings, "fx_eye_independent");
+  s.fx_eye_left_size = static_cast<float>(obs_data_get_double(settings, "fx_eye_left_size") * 0.01);
+  s.fx_eye_right_size = static_cast<float>(obs_data_get_double(settings, "fx_eye_right_size") * 0.01);
+  s.fx_nose_size = static_cast<float>(obs_data_get_double(settings, "fx_nose_size") * 0.01);
+  s.fx_nose_width = static_cast<float>(obs_data_get_double(settings, "fx_nose_width") * 0.01);
+  s.fx_nose_length = static_cast<float>(obs_data_get_double(settings, "fx_nose_length") * 0.01);
+  s.fx_face_width = static_cast<float>(obs_data_get_double(settings, "fx_face_width") * 0.01);
+  s.fx_cheek_width = static_cast<float>(obs_data_get_double(settings, "fx_cheek_width") * 0.01);
+  s.fx_lower_face_width = static_cast<float>(obs_data_get_double(settings, "fx_lower_face_width") * 0.01);
   s.lost_face_hold_ms = static_cast<int>(obs_data_get_int(settings, "lost_face_hold_ms"));
   s.lost_face_action = parse_lost_face_action(obs_data_get_string(settings, "lost_face_action"));
   s.lost_face_return_ms = static_cast<int>(obs_data_get_int(settings, "lost_face_return_ms"));
@@ -452,6 +488,50 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status) {
   obs_properties_add_group(props, "group_framing",
                            text("FaceLock.Group.Framing", "Framing & Output"),
                            OBS_GROUP_NORMAL, frame_grp);
+
+  // 3b. Facial Reshaping (FX1 - FX3)
+  obs_properties_t* fx_grp = obs_properties_create();
+  obs_property_t* p_fx_en = obs_properties_add_bool(
+      fx_grp, "fx_reshape_enabled", text("FaceLock.FxReshapeEnabled", "Enable Facial Reshaping"));
+  obs_property_set_modified_callback(p_fx_en, on_property_modified);
+
+  obs_properties_add_float_slider(fx_grp, "fx_reshape_strength",
+                                  text("FaceLock.FxReshapeStrength", "Master Reshaping Strength (%)"),
+                                  0.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_eye_size",
+                                  text("FaceLock.FxEyeSize", "Eye Size (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_property_t* p_eye_ind = obs_properties_add_bool(
+      fx_grp, "fx_eye_independent", text("FaceLock.FxEyeIndependent", "Independent Eye Adjustment"));
+  obs_property_set_modified_callback(p_eye_ind, on_property_modified);
+
+  obs_properties_add_float_slider(fx_grp, "fx_eye_left_size",
+                                  text("FaceLock.FxEyeLeftSize", "Left Eye Size (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_eye_right_size",
+                                  text("FaceLock.FxEyeRightSize", "Right Eye Size (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_nose_size",
+                                  text("FaceLock.FxNoseSize", "Nose Size (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_nose_width",
+                                  text("FaceLock.FxNoseWidth", "Nose Width (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_nose_length",
+                                  text("FaceLock.FxNoseLength", "Nose Length (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_face_width",
+                                  text("FaceLock.FxFaceWidth", "Face Width (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_cheek_width",
+                                  text("FaceLock.FxCheekWidth", "Cheek Width (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_float_slider(fx_grp, "fx_lower_face_width",
+                                  text("FaceLock.FxLowerFaceWidth", "Lower Face Width (%)"),
+                                  -100.0, 100.0, 1.0);
+  obs_properties_add_group(props, "group_facial_reshaping",
+                           text("FaceLock.Group.FacialReshaping", "Facial Reshaping"),
+                           OBS_GROUP_NORMAL, fx_grp);
 
   // 4. Tracking Quality & Lost Face
   obs_properties_t* qual_grp = obs_properties_create();

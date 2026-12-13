@@ -1,11 +1,14 @@
 #include "filter/face-lock-filter.hpp"
 
+#include "effects/effect-stack.hpp"
 #include "gpu/d3d11-interop.hpp"
 #include "maxine/landmark-tracker.hpp"
 #include "maxine/sdk-loader.hpp"
 #include "tracking/face-geometry.hpp"
 #include "tracking/landmark-anchor.hpp"
+#include "tracking/landmark-mapping.hpp"
 #include "tracking/motion-filter.hpp"
+#include "tracking/tracking-frame.hpp"
 #include "tracking/transform.hpp"
 #include "ui/properties.hpp"
 
@@ -304,6 +307,24 @@ struct FaceLockFilter {
   gs_eparam_t* param_border_alpha = nullptr;
   gs_eparam_t* param_multiplier = nullptr;
 
+  gs_eparam_t* param_fx_flags = nullptr;
+  gs_eparam_t* param_fx_eye_r_cr = nullptr;
+  gs_eparam_t* param_fx_eye_r_ax = nullptr;
+  gs_eparam_t* param_fx_eye_l_cr = nullptr;
+  gs_eparam_t* param_fx_eye_l_ax = nullptr;
+  gs_eparam_t* param_fx_nose_cr = nullptr;
+  gs_eparam_t* param_fx_nose_ax = nullptr;
+  gs_eparam_t* param_fx_nose_v = nullptr;
+  gs_eparam_t* param_fx_c0_cr = nullptr;
+  gs_eparam_t* param_fx_c0_du = nullptr;
+  gs_eparam_t* param_fx_c1_cr = nullptr;
+  gs_eparam_t* param_fx_c1_du = nullptr;
+  gs_eparam_t* param_fx_c2_cr = nullptr;
+  gs_eparam_t* param_fx_c2_du = nullptr;
+  gs_eparam_t* param_fx_c3_cr = nullptr;
+  gs_eparam_t* param_fx_c3_du = nullptr;
+  gs_eparam_t* param_fx_contour_v = nullptr;
+
   gs_eparam_t* param_downscale_image = nullptr;
 
   D3D11CudaInterop interop;
@@ -311,6 +332,8 @@ struct FaceLockFilter {
   ScaleLockController scale_ctrl;
   RollLockController roll_ctrl;
   MotionController motion_ctrl;
+  EffectStack effect_stack;
+  FaceTrackingFrame tracking_frame{};
 
   uint64_t epoch = 1;
   uint64_t render_tick = 1;
@@ -379,6 +402,7 @@ void filter_update(void* data, obs_data_t* settings) {
     ++filter->settings_version;
     if (re_enabled) {
       filter->motion_ctrl.reset(filter->epoch, "filter_re_enabled");
+      filter->effect_stack.reset();
     }
   }
   if (smoothing_changed) {
@@ -447,6 +471,24 @@ void* filter_create(obs_data_t* settings, obs_source_t* source) {
     filter->param_inv_offset = gs_effect_get_param_by_name(filter->stabilize_effect, "inv_offset");
     filter->param_border_alpha = gs_effect_get_param_by_name(filter->stabilize_effect, "border_alpha");
     filter->param_multiplier = gs_effect_get_param_by_name(filter->stabilize_effect, "multiplier");
+
+    filter->param_fx_flags = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_flags");
+    filter->param_fx_eye_r_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_r_cr");
+    filter->param_fx_eye_r_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_r_ax");
+    filter->param_fx_eye_l_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_l_cr");
+    filter->param_fx_eye_l_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_eye_l_ax");
+    filter->param_fx_nose_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_nose_cr");
+    filter->param_fx_nose_ax = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_nose_ax");
+    filter->param_fx_nose_v = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_nose_v");
+    filter->param_fx_c0_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c0_cr");
+    filter->param_fx_c0_du = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c0_du");
+    filter->param_fx_c1_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c1_cr");
+    filter->param_fx_c1_du = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c1_du");
+    filter->param_fx_c2_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c2_cr");
+    filter->param_fx_c2_du = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c2_du");
+    filter->param_fx_c3_cr = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c3_cr");
+    filter->param_fx_c3_du = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_c3_du");
+    filter->param_fx_contour_v = gs_effect_get_param_by_name(filter->stabilize_effect, "fx_contour_v");
   }
   if (filter->downscale_effect) {
     filter->param_downscale_image = gs_effect_get_param_by_name(filter->downscale_effect, "image");
@@ -657,6 +699,21 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
   diag.target_px = {s.target_x * static_cast<float>(out_w),
                     s.target_y * static_cast<float>(out_h)};
 
+  const bool stab_needs_tracking = s.lock_position || s.lock_scale || s.lock_rotation;
+  const bool diag_needs_tracking =
+      s.debug_overlay || s.performance_logging || s.diagnostic_csv_export ||
+      s.diagnostic_mode == DiagnosticMode::LandmarkOverlay ||
+      s.diagnostic_mode == DiagnosticMode::AnchorOverlay ||
+      s.diagnostic_mode == DiagnosticMode::DownscaledInputPreview;
+  const TrackingRequirements req =
+      filter->effect_stack.combined_requirements(s, stab_needs_tracking || diag_needs_tracking);
+  if (!req.need_landmarks) {
+    filter->effect_stack.reset();
+    diag.state = TrackingState::Tracking;
+    diag.fallback_reason = "tracking_idle";
+    return compute_baseline_transform(src_w, src_h, out_w, out_h, s);
+  }
+
   auto& loader = MaxineSdkLoader::instance();
   if (!filter->is_d3d11 || !loader.capabilities().available || !filter->downscale_effect ||
       !filter->downscale_texrender) {
@@ -817,6 +874,31 @@ Transform run_same_frame_tracking(FaceLockFilter* filter,
       geom.position_confidence);
   diag.motion = motion;
   diag.state = motion.state;
+
+  // Populate shared FaceTrackingFrame and update active facial effects (FX0 - FX3)
+  filter->tracking_frame.frame_id = filter->render_tick;
+  filter->tracking_frame.timestamp_ns = timestamp_ns;
+  filter->tracking_frame.source_width = src_w;
+  filter->tracking_frame.source_height = src_h;
+  filter->tracking_frame.inference_width = det_w;
+  filter->tracking_frame.inference_height = det_h;
+  filter->tracking_frame.inference_ms = diag.inference_ms;
+  filter->tracking_frame.geometry_ms = diag.geometry_ms;
+  if (has_geom && filter->last_sample.valid) {
+    filter->tracking_frame.faces.resize(1);
+    TrackedFace& tf = filter->tracking_frame.faces[0];
+    tf.tracking_id = 1;
+    tf.sample = &filter->last_sample;
+    tf.geometry = geom;
+    tf.semantic = extract_semantic_landmarks(filter->last_sample);
+    tf.tracking_confidence = filter->last_sample.quality;
+    tf.landmarks_valid = tf.semantic.valid;
+    tf.pose_valid = filter->last_sample.pose.has_value();
+  } else {
+    filter->tracking_frame.faces.clear();
+  }
+  const FrameTiming fx_timing{timestamp_ns, motion.dt_sec, filter->epoch, filter->render_tick};
+  filter->effect_stack.update(filter->tracking_frame, fx_timing, s);
 
   Transform xform{};
   if (s.diagnostic_mode == DiagnosticMode::CapturedTexturePassthrough ||
@@ -980,6 +1062,7 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
     filter->scale_ctrl.reset();
     filter->roll_ctrl.reset();
     filter->motion_ctrl.reset(filter->epoch, "landmark_model_changed");
+    filter->effect_stack.reset();
     filter->last_sample = {};
     filter->last_geometry = {};
     filter->has_last_geometry = false;
@@ -1132,9 +1215,52 @@ void filter_video_render(void* data, gs_effect_t* /*effect*/) {
   gs_effect_set_float(filter->param_border_alpha, border_alpha);
   gs_effect_set_float(filter->param_multiplier, multiplier);
 
+  const ReshapeShaderParams& rp = filter->effect_stack.reshape_params();
+  const char* tech_name = "Draw";
+  if (rp.active && s.diagnostic_mode != DiagnosticMode::CapturedTexturePassthrough &&
+      s.diagnostic_mode != DiagnosticMode::ForcedTranslation200Px) {
+    tech_name = "DrawReshape";
+    auto set_v4 = [](gs_eparam_t* p, float x, float y, float z, float w) {
+      if (!p) return;
+      struct vec4 v{x, y, z, w};
+      gs_effect_set_vec4(p, &v);
+    };
+    set_v4(filter->param_fx_flags, rp.eyes_active ? 1.0f : 0.0f,
+           rp.nose_active ? 1.0f : 0.0f, rp.face_width_active ? 1.0f : 0.0f, 0.0f);
+    set_v4(filter->param_fx_eye_r_cr, rp.right_eye.center_px.x, rp.right_eye.center_px.y,
+           rp.right_eye.radius_x, rp.right_eye.radius_y);
+    set_v4(filter->param_fx_eye_r_ax, rp.right_eye.u_axis.x, rp.right_eye.u_axis.y,
+           rp.right_eye.active ? rp.right_eye.log_gain : 0.0f, 0.0f);
+    set_v4(filter->param_fx_eye_l_cr, rp.left_eye.center_px.x, rp.left_eye.center_px.y,
+           rp.left_eye.radius_x, rp.left_eye.radius_y);
+    set_v4(filter->param_fx_eye_l_ax, rp.left_eye.u_axis.x, rp.left_eye.u_axis.y,
+           rp.left_eye.active ? rp.left_eye.log_gain : 0.0f, 0.0f);
+    set_v4(filter->param_fx_nose_cr, rp.nose.center_px.x, rp.nose.center_px.y,
+           rp.nose.radius_x, rp.nose.radius_y);
+    set_v4(filter->param_fx_nose_ax, rp.nose.u_axis.x, rp.nose.u_axis.y,
+           rp.nose.active ? rp.nose.log_gain_x : 0.0f,
+           rp.nose.active ? rp.nose.log_gain_y : 0.0f);
+    set_v4(filter->param_fx_nose_v, rp.nose.v_axis.x, rp.nose.v_axis.y, 0.0f, 0.0f);
+
+    const auto& cz = rp.contour_zones;
+    set_v4(filter->param_fx_c0_cr, cz[0].center_px.x, cz[0].center_px.y, cz[0].radius_x, cz[0].radius_y);
+    set_v4(filter->param_fx_c0_du, cz[0].active ? cz[0].inv_disp_px.x : 0.0f,
+           cz[0].active ? cz[0].inv_disp_px.y : 0.0f, cz[0].u_axis.x, cz[0].u_axis.y);
+    set_v4(filter->param_fx_c1_cr, cz[1].center_px.x, cz[1].center_px.y, cz[1].radius_x, cz[1].radius_y);
+    set_v4(filter->param_fx_c1_du, cz[1].active ? cz[1].inv_disp_px.x : 0.0f,
+           cz[1].active ? cz[1].inv_disp_px.y : 0.0f, cz[1].u_axis.x, cz[1].u_axis.y);
+    set_v4(filter->param_fx_c2_cr, cz[2].center_px.x, cz[2].center_px.y, cz[2].radius_x, cz[2].radius_y);
+    set_v4(filter->param_fx_c2_du, cz[2].active ? cz[2].inv_disp_px.x : 0.0f,
+           cz[2].active ? cz[2].inv_disp_px.y : 0.0f, cz[2].u_axis.x, cz[2].u_axis.y);
+    set_v4(filter->param_fx_c3_cr, cz[3].center_px.x, cz[3].center_px.y, cz[3].radius_x, cz[3].radius_y);
+    set_v4(filter->param_fx_c3_du, cz[3].active ? cz[3].inv_disp_px.x : 0.0f,
+           cz[3].active ? cz[3].inv_disp_px.y : 0.0f, cz[3].u_axis.x, cz[3].u_axis.y);
+    set_v4(filter->param_fx_contour_v, cz[0].v_axis.x, cz[0].v_axis.y, 0.0f, 0.0f);
+  }
+
   gs_blend_state_push();
   gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-  while (gs_effect_loop(filter->stabilize_effect, "Draw")) {
+  while (gs_effect_loop(filter->stabilize_effect, tech_name)) {
     gs_draw_sprite(src_tex, 0, out_w, out_h);
   }
   gs_blend_state_pop();

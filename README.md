@@ -69,6 +69,10 @@ Screenshot and video comparison captures are tracked in the [Documentation Media
 - **Independent Stabilization Locks:** Toggle **Position Lock**, **Scale Lock**, and **Rotation Lock** (in-plane head roll) independently, with confidence-based hold when scale or roll becomes unreliable at extreme angles.
 - **Motion Filtering & Presets:** `Hard Lock` (default, 0% smoothing), `Responsive Lock` (low-lag One Euro + confidence-gated adaptive motion boost), `Balanced Lock`, `Stable Lock`, `Smooth Follow`, and `Custom`, plus standalone **Low-Pass Filter**, **One Euro Filter**, and **Diagnostic Fixed 0.1 Hz** modes.
 - **Framing & Mirroring:** Manual zoom (`1.00×–4.00×`), independent Target X/Y (`0–100%`), output-space **Mirror horizontally**, output resolution presets (`Source`, `1080p`, `1440p`, `4K`, `Vertical`, `Custom`), and exact 3-mode edge handling (`Transparent borders`, `Black borders`, `Clamp to source`).
+- **Real-Time Facial Reshaping (FX0–FX3):** Single-pass GPU facial deformation sharing the existing Maxine landmark pass (zero extra AI inference, zero extra GPU pass when disabled):
+  - **Eye Enlargement & Reduction (FX1):** Shared **Eye Size** or independent **Left / Right Eye Size** (`-100%` to `+100%`), blink-resistant corner-weighted tracking, and pose-aware occlusion attenuation.
+  - **Nose Reshaping (FX2):** Oriented anisotropic **Nose Size**, **Nose Width**, and **Nose Length** (`-100%` to `+100%`).
+  - **Face Slimming & Widening (FX3):** Constrained bilateral contour warping (**Face Width**, **Cheek Width**, **Lower Face Width**) that preserves background lines and works with or without stabilization.
 - **Diagnostics:** Optional GPU debug overlay (bbox, landmarks, anchor & target crosshairs), rate-limited OBS `[diag]` logging, 7 diagnostic isolation modes, and optional CSV telemetry export (`%TEMP%\obs-face-lock-diag.csv`).
 
 > [!IMPORTANT]
@@ -424,9 +428,9 @@ ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure -V
 
 ### Roadmap
 - **Gates G0–G2 (Complete):** Scaffold, pure core, OBS D3D11/CUDA interop, sRGB color-space fix, pose-aware 3D geometry, 3-channel One Euro / Low-Pass smoothing, `Responsive Lock` preset, horizontal mirroring, diagnostics, and automated GPU tests.
-- **Gate G3 (Next):** Persistent multi-target track association and additional replay/webcam validation.
-- **Gate G4 (Planned):** Multi-person geometric/manual selection and optional **Modern Maxine NGC SDK** backend for NVIDIA Active Speaker Detection (ASD).
-- **Gate G5 (Planned):** HDR validation, lifecycle stress testing, sustained OBS + NVENC profiling, and release ZIP/installer packaging.
+- **Gates FX0–FX3 (Complete):** Shared `FaceTrackingFrame` & semantic 68/126-pt landmark mapping (`FX0`), Eye Enlargement/Reduction (`FX1`), Nose Reshaping (`FX2`), and Face Slimming/Widening (`FX3`) in a single GPU pass. See [docs/facial-effects-architecture.md](docs/facial-effects-architecture.md), [docs/facial-effects-guide.md](docs/facial-effects-guide.md), and [docs/sdk-capabilities.md](docs/sdk-capabilities.md).
+- **FX4–FX12 (Planned):** Advanced reshaping (`FX4`), beauty/skin smoothing (`FX5`), 2D stickers/accessories (`FX6`), expression triggers (`FX7`), 3D GLB accessories (`FX8`), 3D face mesh/makeup/occlusion (`FX9`), animated avatars (`FX10`), declarative effect packages (`FX11`), and visual editor (`FX12`).
+- **Gates G3–G5 (Planned):** Persistent multi-target track association, multi-person Active Speaker Detection via optional Modern Maxine NGC SDK, HDR hardware validation, and release packaging.
 
 ---
 

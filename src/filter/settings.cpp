@@ -49,6 +49,17 @@ void sanitize_settings(FilterSettings& s) {
   s.rotation_max_degrees = sanitize_float(s.rotation_max_degrees, 45.0f, 0.0f, 180.0f);
   s.rotation_smoothing = sanitize_float(s.rotation_smoothing, 0.0f, 0.0f, 1.0f);
 
+  s.fx_reshape_strength = sanitize_float(s.fx_reshape_strength, 1.0f, 0.0f, 1.0f);
+  s.fx_eye_size = sanitize_float(s.fx_eye_size, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_left_size = sanitize_float(s.fx_eye_left_size, 0.0f, -1.0f, 1.0f);
+  s.fx_eye_right_size = sanitize_float(s.fx_eye_right_size, 0.0f, -1.0f, 1.0f);
+  s.fx_nose_size = sanitize_float(s.fx_nose_size, 0.0f, -1.0f, 1.0f);
+  s.fx_nose_width = sanitize_float(s.fx_nose_width, 0.0f, -1.0f, 1.0f);
+  s.fx_nose_length = sanitize_float(s.fx_nose_length, 0.0f, -1.0f, 1.0f);
+  s.fx_face_width = sanitize_float(s.fx_face_width, 0.0f, -1.0f, 1.0f);
+  s.fx_cheek_width = sanitize_float(s.fx_cheek_width, 0.0f, -1.0f, 1.0f);
+  s.fx_lower_face_width = sanitize_float(s.fx_lower_face_width, 0.0f, -1.0f, 1.0f);
+
   s.max_tracked_people = sanitize_int(s.max_tracked_people, 2, 8);
   s.speaker_confirmation_ms = sanitize_int(s.speaker_confirmation_ms, 50, 5000);
   s.minimum_target_hold_ms = sanitize_int(s.minimum_target_hold_ms, 0, 10000);

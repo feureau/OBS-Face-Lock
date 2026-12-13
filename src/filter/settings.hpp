@@ -74,6 +74,20 @@ struct FilterSettings {
   StabilizationGeometry stabilization_geometry = StabilizationGeometry::Rigid10;
   bool temporal_optimization = false;
 
+  // Facial Reshaping (FX1 - FX3, all neutral/disabled by default)
+  bool fx_reshape_enabled = false;
+  float fx_reshape_strength = 1.0f;
+  float fx_eye_size = 0.0f;
+  bool fx_eye_independent = false;
+  float fx_eye_left_size = 0.0f;
+  float fx_eye_right_size = 0.0f;
+  float fx_nose_size = 0.0f;
+  float fx_nose_width = 0.0f;
+  float fx_nose_length = 0.0f;
+  float fx_face_width = 0.0f;
+  float fx_cheek_width = 0.0f;
+  float fx_lower_face_width = 0.0f;
+
   int lost_face_hold_ms = 500;
   LostFaceAction lost_face_action = LostFaceAction::ReturnToBaseline;
   int lost_face_return_ms = 300;

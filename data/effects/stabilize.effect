@@ -9,6 +9,25 @@ uniform float2 inv_offset;
 uniform float border_alpha;
 uniform float multiplier;
 
+// Facial Reshaping (FX1 - FX3) uniforms (used only by DrawReshape)
+uniform float4 fx_flags;      // (eyes_active, nose_active, face_width_active, 0)
+uniform float4 fx_eye_r_cr;   // (center.x, center.y, rx, ry)
+uniform float4 fx_eye_r_ax;   // (u.x, u.y, log_gain, 0)
+uniform float4 fx_eye_l_cr;   // (center.x, center.y, rx, ry)
+uniform float4 fx_eye_l_ax;   // (u.x, u.y, log_gain, 0)
+uniform float4 fx_nose_cr;    // (center.x, center.y, rx, ry)
+uniform float4 fx_nose_ax;    // (u.x, u.y, log_gain_x, log_gain_y)
+uniform float4 fx_nose_v;     // (v.x, v.y, 0, 0)
+uniform float4 fx_c0_cr;      // (center.x, center.y, rx, ry)
+uniform float4 fx_c0_du;      // (inv_disp.x, inv_disp.y, u.x, u.y)
+uniform float4 fx_c1_cr;
+uniform float4 fx_c1_du;
+uniform float4 fx_c2_cr;
+uniform float4 fx_c2_du;
+uniform float4 fx_c3_cr;
+uniform float4 fx_c3_du;
+uniform float4 fx_contour_v;  // (v.x, v.y, 0, 0)
+
 sampler_state linear_clamp_sampler {
 	Filter   = Linear;
 	AddressU = Clamp;
@@ -28,6 +47,62 @@ VertData VSDefault(VertData v_in)
 	return vert_out;
 }
 
+float2 ApplyEyeInverse(float2 p, float4 cr, float4 ax)
+{
+	if (abs(ax.z) <= 0.001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float2 v = float2(-u.y, u.x);
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	float s = exp(-ax.z * w);
+	return cr.xy + u * (lx * s) + v * (ly * s);
+}
+
+float2 ApplyNoseInverse(float2 p, float4 cr, float4 ax, float2 v)
+{
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	float sx = lx * exp(-ax.z * w);
+	float sy = ly * exp(-ax.w * w);
+	return cr.xy + u * sx + v * sy;
+}
+
+float2 ApplyContourInverse(float2 p, float4 cr, float4 du, float2 v)
+{
+	if (dot(du.xy, du.xy) <= 0.0001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = du.zw;
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	return p + du.xy * w;
+}
+
 float4 PSStabilize(VertData v_in) : TARGET
 {
 	float2 out_px = v_in.uv * output_size;
@@ -42,11 +117,53 @@ float4 PSStabilize(VertData v_in) : TARGET
 	return float4(rgba.rgb * multiplier, rgba.a);
 }
 
+float4 PSStabilizeReshape(VertData v_in) : TARGET
+{
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+
+	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y) {
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	}
+
+	if (fx_flags.z > 0.5) {
+		float2 cv = fx_contour_v.xy;
+		src_px = ApplyContourInverse(src_px, fx_c0_cr, fx_c0_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c1_cr, fx_c1_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c2_cr, fx_c2_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c3_cr, fx_c3_du, cv);
+	}
+	if (fx_flags.y > 0.5) {
+		src_px = ApplyNoseInverse(src_px, fx_nose_cr, fx_nose_ax, fx_nose_v.xy);
+	}
+	if (fx_flags.x > 0.5) {
+		src_px = ApplyEyeInverse(src_px, fx_eye_r_cr, fx_eye_r_ax);
+		src_px = ApplyEyeInverse(src_px, fx_eye_l_cr, fx_eye_l_ax);
+	}
+
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	}
+
+	float4 rgba = image.Sample(linear_clamp_sampler, uv);
+	return float4(rgba.rgb * multiplier, rgba.a);
+}
+
 technique Draw
 {
 	pass
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSStabilize(v_in);
+	}
+}
+
+technique DrawReshape
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSStabilizeReshape(v_in);
 	}
 }

@@ -29,6 +29,9 @@ add_library(obs_face_lock_core STATIC
   src/filter/settings.hpp
   src/filter/settings.cpp
   src/tracking/types.hpp
+  src/tracking/tracking-frame.hpp
+  src/tracking/landmark-mapping.hpp
+  src/tracking/landmark-mapping.cpp
   src/tracking/landmark-anchor.hpp
   src/tracking/landmark-anchor.cpp
   src/tracking/face-geometry.hpp
@@ -39,6 +42,15 @@ add_library(obs_face_lock_core STATIC
   src/tracking/transform.cpp
   src/tracking/motion-filter.hpp
   src/tracking/motion-filter.cpp
+  src/effects/effect-interface.hpp
+  src/effects/effect-stack.hpp
+  src/effects/effect-stack.cpp
+  src/effects/deformation/eye-deformation.hpp
+  src/effects/deformation/eye-deformation.cpp
+  src/effects/deformation/nose-deformation.hpp
+  src/effects/deformation/nose-deformation.cpp
+  src/effects/deformation/face-width-deformation.hpp
+  src/effects/deformation/face-width-deformation.cpp
 )
 
 target_compile_features(obs_face_lock_core PUBLIC cxx_std_20)
