@@ -60,6 +60,7 @@ struct SettingDescriptor {
   SettingSubgroup subgroup;
   PresetDomain preset_domain;
   bool is_preset_selector;
+  bool exportable_in_preset = true;
 };
 
 struct GroupResetDescriptor {
@@ -133,6 +134,7 @@ bool is_setting_at_default(const FilterSettings& s, std::string_view key);
 bool is_preset_at_default(const FilterSettings& s, PresetDomain domain);
 bool is_group_at_default(const FilterSettings& s, SettingGroup group);
 bool is_subgroup_at_default(const FilterSettings& s, SettingSubgroup subgroup);
+bool are_exportable_settings_equal(const FilterSettings& a, const FilterSettings& b);
 std::string format_setting_default_value(std::string_view key);
 
 } // namespace face_lock

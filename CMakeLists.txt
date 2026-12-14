@@ -30,6 +30,10 @@ add_library(obs_face_lock_core STATIC
   src/filter/settings.cpp
   src/filter/settings-registry.hpp
   src/filter/settings-registry.cpp
+  src/presets/preset-json.hpp
+  src/presets/preset-json.cpp
+  src/presets/configuration-preset.hpp
+  src/presets/configuration-preset.cpp
   src/tracking/types.hpp
   src/tracking/tracking-frame.hpp
   src/tracking/landmark-mapping.hpp
@@ -95,6 +99,21 @@ if(MSVC)
 endif()
 add_test(NAME obs_face_lock_core_tests COMMAND obs_face_lock_tests)
 
+add_executable(obs_face_lock_preset_tests
+  tests/test_configuration_presets.cpp
+)
+target_link_libraries(obs_face_lock_preset_tests PRIVATE obs_face_lock_core)
+target_compile_features(obs_face_lock_preset_tests PRIVATE cxx_std_20)
+set_target_properties(obs_face_lock_preset_tests PROPERTIES
+  CXX_STANDARD 20
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+)
+if(MSVC)
+  target_compile_options(obs_face_lock_preset_tests PRIVATE /W4 /permissive- /EHsc)
+endif()
+add_test(NAME obs_face_lock_preset_tests COMMAND obs_face_lock_preset_tests)
+
 if(NOT FACE_LOCK_CORE_TESTS_ONLY)
   add_library(${CMAKE_PROJECT_NAME} MODULE)
 
@@ -125,6 +144,8 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
       src/ui/reset-icon.cpp
       src/ui/compact-reset-layout.hpp
       src/ui/compact-reset-layout.cpp
+      src/ui/preset-file-dialogs.hpp
+      src/ui/preset-file-dialogs.cpp
     )
     target_compile_options(
       ${CMAKE_PROJECT_NAME}
@@ -217,6 +238,8 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
       src/ui/reset-icon.cpp
       src/ui/compact-reset-layout.hpp
       src/ui/compact-reset-layout.cpp
+      src/ui/preset-file-dialogs.hpp
+      src/ui/preset-file-dialogs.cpp
     )
     target_link_libraries(obs_face_lock_ui_tests PRIVATE OBS::libobs obs_face_lock_core Qt6::Core Qt6::Widgets)
     target_compile_definitions(obs_face_lock_ui_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN FACE_LOCK_ENABLE_QT_COMPACT_UI=1)

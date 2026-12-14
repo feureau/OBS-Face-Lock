@@ -300,7 +300,7 @@ Temporal smoothing reduces frame-to-frame AI landmark jitter by blending with re
 - **Detection Interval:** `1` (every frame, default) up to `10`. Skipping frames lowers GPU load at the cost of tracking lag.
 - **Lost Face Recovery:** Holds the last valid pose for `Lost Face Hold (ms)` (`500 ms` default), then either returns smoothly to baseline over `Lost Face Return (ms)` (`300 ms` default) or holds forever (`After Hold Expires`).
 
-For the full 1-to-1 reference of every OBS UI property, range, factory default, and the 4-level granular Reset system (Individual Property, Preset Dropdown, Group/Subgroup, and Reset All Settings), see **[docs/settings-reference.md](docs/settings-reference.md)**.
+For the full 1-to-1 reference of every OBS UI property, range, factory default, and the 4-level granular Reset system (Individual Property, Preset Dropdown, Group/Subgroup, and Reset All Settings), see **[docs/settings-reference.md](docs/settings-reference.md)**. For sharing complete filter configurations across OBS installations, see **[docs/configuration-presets.md](docs/configuration-presets.md)**.
 
 ---
 
@@ -422,6 +422,7 @@ ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure -V
 
 - **Automated Test Suites:**
   - `obs_face_lock_core_tests` — pure C++20 math, affine transforms, edge clamping, pose-aware 3D IRLS invariance, smoothing algorithms, presets, mirroring, settings registry/resets, and settings sanitization (runs without GPU/OBS/Qt).
+  - `obs_face_lock_preset_tests` — portable JSON configuration preset serialization, registry coverage, strict validation, schema compatibility, legacy migration, and status equality tests (runs without GPU/OBS/Qt).
   - `obs_face_lock_gpu_integration` — real D3D11 + CUDA interop + `stabilize.effect` sRGB color/alpha preservation + live Maxine 68-pt/126-pt inference on `third_party/maxine/resources/ar_001.png` (requires NVIDIA RTX + AR SDK v0.8.7).
   - `obs_face_lock_ui_tests` — headless Qt6 (`QT_QPA_PLATFORM=offscreen`) layout compaction, right-column alignment, default/modified icon states, tooltip cleanup, and signal preservation tests (built when `ENABLE_QT=ON`).
 

@@ -8,8 +8,8 @@ namespace face_lock {
 namespace {
 
 constexpr std::array<SettingDescriptor, 96> kSettingsRegistry = {{
-    // 1. Backend Status (1)
-    {"maxine_root", "reset_property_maxine_root", SettingValueType::String, SettingGroup::Backend, SettingSubgroup::None, PresetDomain::None, false},
+    // 1. Backend Status (1) — machine-specific SDK path excluded from portable presets
+    {"maxine_root", "reset_property_maxine_root", SettingValueType::String, SettingGroup::Backend, SettingSubgroup::None, PresetDomain::None, false, false},
 
     // 2. Stabilization (25)
     {"enabled", "reset_property_enabled", SettingValueType::Bool, SettingGroup::Stabilization, SettingSubgroup::None, PresetDomain::None, false},
@@ -875,6 +875,28 @@ bool is_subgroup_at_default(const FilterSettings& s, SettingSubgroup subgroup) {
   for (const auto& d : kSettingsRegistry) {
     if (d.subgroup == subgroup && !is_single_field_at_default(s, d)) {
       return false;
+    }
+  }
+  return true;
+}
+
+bool are_exportable_settings_equal(const FilterSettings& a, const FilterSettings& b) {
+  for (const auto& d : kSettingsRegistry) {
+    if (!d.exportable_in_preset) continue;
+    switch (d.value_type) {
+      case SettingValueType::Bool:
+        if (get_setting_bool(a, d.key) != get_setting_bool(b, d.key)) return false;
+        break;
+      case SettingValueType::Int:
+        if (get_setting_int(a, d.key) != get_setting_int(b, d.key)) return false;
+        break;
+      case SettingValueType::FloatPct:
+      case SettingValueType::FloatRaw:
+        if (std::abs(get_setting_double(a, d.key) - get_setting_double(b, d.key)) > 1e-3) return false;
+        break;
+      case SettingValueType::String:
+        if (get_setting_string(a, d.key) != get_setting_string(b, d.key)) return false;
+        break;
     }
   }
   return true;

@@ -162,6 +162,9 @@ namespace {
         REQUIRE_EQUAL(btn->text(), QStringLiteral("Reset All Settings"));
         continue;
       }
+      if (rid.startsWith(QStringLiteral("preset_action_"))) {
+        continue;
+      }
 
       REQUIRE_EQUAL(btn->size(), QSize(24, 24));
       REQUIRE_EQUAL(btn->iconSize(), QSize(16, 16));
@@ -179,6 +182,24 @@ namespace {
     REQUIRE_EQUAL(group_resets.size(), size_t(9));
     REQUIRE_EQUAL(subgroup_resets.size(), size_t(12));
     REQUIRE(saw_reset_all);
+
+    // Verify Configuration Presets side-by-side buttons exist without reset icons
+    QPushButton* imp_btn = nullptr;
+    QPushButton* exp_btn = nullptr;
+    QPushButton* undo_btn = nullptr;
+    for (QPushButton* btn : buttons) {
+      const QString rid = btn->property("facelock_reset_id").toString();
+      if (rid == QStringLiteral("preset_action_import")) imp_btn = btn;
+      else if (rid == QStringLiteral("preset_action_export")) exp_btn = btn;
+      else if (rid == QStringLiteral("preset_action_undo")) undo_btn = btn;
+    }
+    REQUIRE(imp_btn && exp_btn && undo_btn);
+    REQUIRE(imp_btn->text().contains(QStringLiteral("Import Preset")));
+    REQUIRE(exp_btn->text().contains(QStringLiteral("Export Preset")));
+    REQUIRE(undo_btn->text().contains(QStringLiteral("Undo Last Import")));
+    REQUIRE(imp_btn->parentWidget() == exp_btn->parentWidget());
+    REQUIRE_EQUAL(imp_btn->mapTo(&container, QPoint(0, 0)).y(),
+                  exp_btn->mapTo(&container, QPoint(0, 0)).y());
 
     // Check right-column alignment within Stabilization group across checkbox, combo, and slider+spinbox
     QGroupBox* stab_box = nullptr;

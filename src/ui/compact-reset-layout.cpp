@@ -169,6 +169,51 @@ void compact_form_layout(QFormLayout* form) {
       continue;
     }
 
+    if (reset_id.startsWith(QStringLiteral("preset_action_"))) {
+      btn->setAccessibleName(clean_tip);
+      btn->setProperty("facelock_anchor_id", reset_id);
+      std::vector<QPushButton*> action_btns;
+      action_btns.push_back(btn);
+      QFormLayout::TakeRowResult first_taken = form->takeRow(r);
+      if (first_taken.labelItem) delete first_taken.labelItem->widget();
+      delete first_taken.labelItem;
+      delete first_taken.fieldItem;
+
+      while (r > 0) {
+        QLayoutItem* prev_fi = form->itemAt(r - 1, QFormLayout::FieldRole);
+        QLayoutItem* prev_si = form->itemAt(r - 1, QFormLayout::SpanningRole);
+        QPushButton* prev_btn = prev_fi && prev_fi->widget()
+                                    ? qobject_cast<QPushButton*>(prev_fi->widget())
+                                    : (prev_si && prev_si->widget()
+                                           ? qobject_cast<QPushButton*>(prev_si->widget())
+                                           : nullptr);
+        uint64_t p_inst = 0;
+        QString p_id, p_tip;
+        if (!prev_btn || !extract_reset_metadata(prev_btn, p_inst, p_id, p_tip) ||
+            !p_id.startsWith(QStringLiteral("preset_action_"))) {
+          break;
+        }
+        prev_btn->setAccessibleName(p_tip);
+        prev_btn->setProperty("facelock_anchor_id", p_id);
+        action_btns.push_back(prev_btn);
+        --r;
+        QFormLayout::TakeRowResult prev_taken = form->takeRow(r);
+        if (prev_taken.labelItem) delete prev_taken.labelItem->widget();
+        delete prev_taken.labelItem;
+        delete prev_taken.fieldItem;
+      }
+
+      auto* bar = new QHBoxLayout();
+      bar->setContentsMargins(0, 0, 0, 4);
+      bar->setSpacing(kResetSpacing);
+      for (auto it = action_btns.rbegin(); it != action_btns.rend(); ++it) {
+        bar->addWidget(*it);
+      }
+      bar->addStretch(1);
+      form->insertRow(r, bar);
+      continue;
+    }
+
     if (reset_id.startsWith(QStringLiteral("reset_group_")) ||
         reset_id.startsWith(QStringLiteral("reset_subgroup_"))) {
       configure_compact_icon_button(btn, clean_tip);
@@ -604,6 +649,14 @@ bool sync_preset_combobox_in_place(uint64_t instance_id,
 void update_container_icon_states(QWidget* container, const FilterSettings& settings) {
   if (!container) return;
   const QPalette pal = container->palette();
+  uint64_t inst_id = container->property("facelock_instance_id").toULongLong();
+
+  std::string cfg_name;
+  std::string cfg_status;
+  bool has_undo = false;
+  const bool has_inst_ui = (inst_id != 0) &&
+                           get_filter_instance_preset_ui_state(inst_id, cfg_name, cfg_status, has_undo);
+
   const auto buttons = container->findChildren<QPushButton*>();
   for (QPushButton* btn : buttons) {
     uint64_t inst = 0;
@@ -611,6 +664,12 @@ void update_container_icon_states(QWidget* container, const FilterSettings& sett
     QString clean_tip;
     if (!extract_reset_metadata(btn, inst, reset_id, clean_tip)) continue;
     if (reset_id == QStringLiteral("reset_all_settings")) continue;
+    if (reset_id.startsWith(QStringLiteral("preset_action_"))) {
+      if (reset_id == QStringLiteral("preset_action_undo") && has_inst_ui) {
+        btn->setEnabled(has_undo);
+      }
+      continue;
+    }
 
     bool at_default = true;
     const std::string id_str = reset_id.toStdString();
@@ -624,6 +683,32 @@ void update_container_icon_states(QWidget* container, const FilterSettings& sett
 
     btn->setIcon(make_reset_arrow_icon(pal, !at_default));
     btn->setProperty("facelock_modified_state", !at_default);
+  }
+
+  // Update Configuration Presets read-only info labels in place without rebuilding layout.
+  static const QRegularExpression info_re(QStringLiteral("<!--fl:inst=(\\d+);id=(preset_info_[^>]+)-->"));
+  const auto labels = container->findChildren<QLabel*>();
+  for (QLabel* lbl : labels) {
+    QString info_id = lbl->property("facelock_preset_info").toString();
+    if (info_id.isEmpty()) {
+      const QRegularExpressionMatch m = info_re.match(lbl->text());
+      if (m.hasMatch()) {
+        info_id = m.captured(2);
+        lbl->setProperty("facelock_preset_info", info_id);
+        QString clean = lbl->text();
+        clean.remove(info_re);
+        if (clean.startsWith(QStringLiteral("<span>")) && clean.endsWith(QStringLiteral("</span>"))) {
+          clean = clean.mid(6, clean.size() - 13);
+        }
+        lbl->setText(clean);
+      }
+    }
+    if (!has_inst_ui || info_id.isEmpty()) continue;
+    if (info_id == QStringLiteral("preset_info_name")) {
+      lbl->setText(QString::fromUtf8(cfg_name.c_str()));
+    } else if (info_id == QStringLiteral("preset_info_status")) {
+      lbl->setText(QString::fromUtf8(cfg_status.c_str()));
+    }
   }
 }
 

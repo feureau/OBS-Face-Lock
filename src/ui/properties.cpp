@@ -1,8 +1,10 @@
 #include "ui/properties.hpp"
 
 #include "filter/settings-registry.hpp"
+#include "presets/configuration-preset.hpp"
 #ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
 #include "ui/compact-reset-layout.hpp"
+#include "ui/preset-file-dialogs.hpp"
 #endif
 
 #include <algorithm>
@@ -15,9 +17,37 @@
 namespace face_lock {
 namespace {
 
+enum class ConfigStatus {
+  Unsaved,
+  Loaded,
+  Saved,
+  Modified,
+};
+
+struct FilterInstanceUiState {
+  FilterSettings settings{};
+  std::string config_name = "Unsaved Configuration";
+  ConfigStatus status = ConfigStatus::Unsaved;
+  FilterSettings baseline_settings{};
+  bool has_baseline = false;
+  FilterSettings undo_settings{};
+  std::string undo_config_name;
+  bool has_undo_import = false;
+};
+
 std::mutex g_instance_mutex;
-std::unordered_map<uint64_t, FilterSettings> g_instance_settings;
+std::unordered_map<uint64_t, FilterInstanceUiState> g_instance_states;
 std::atomic<uint64_t> g_next_instance_id{1};
+
+const char* config_status_label(ConfigStatus st) {
+  switch (st) {
+    case ConfigStatus::Unsaved: return "Unsaved Configuration";
+    case ConfigStatus::Loaded: return "Loaded";
+    case ConfigStatus::Saved: return "Saved";
+    case ConfigStatus::Modified: return "Modified";
+  }
+  return "Unsaved Configuration";
+}
 
 const char* text(const char* key, const char* fallback) {
   const char* val = obs_module_text(key);
@@ -368,6 +398,177 @@ bool on_reset_button_clicked(obs_properties_t* props, obs_property_t* property, 
   return true;
 }
 
+bool on_export_preset_clicked(obs_properties_t* props, obs_property_t*, void* data) {
+  auto* src = static_cast<obs_source_t*>(data);
+  if (!src) return false;
+  obs_data_t* st = obs_source_get_settings(src);
+  if (!st) return false;
+
+  const FilterSettings current = read_filter_settings(st);
+  obs_data_release(st);
+
+  const auto* instance_id_ptr = static_cast<const uint64_t*>(obs_properties_get_param(props));
+  const uint64_t iid = instance_id_ptr ? *instance_id_ptr : 0;
+
+  std::string suggested_name = "Face Lock Preset";
+  {
+    std::lock_guard<std::mutex> lock(g_instance_mutex);
+    auto it = g_instance_states.find(iid);
+    if (it != g_instance_states.end() && !it->second.config_name.empty()) {
+      suggested_name = it->second.config_name;
+    }
+  }
+
+  PresetMetadata meta;
+  meta.name = (suggested_name == "Unsaved Configuration") ? "Face Lock Preset" : suggested_name;
+  const std::string json = export_configuration_preset_json(current, meta, "0.1.0");
+
+#ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
+  std::string saved_name;
+  std::string err;
+  const FileDialogStatus dlg = show_export_preset_dialog(meta.name, json, saved_name, err);
+  if (dlg == FileDialogStatus::Cancelled) {
+    return false;
+  }
+  if (dlg == FileDialogStatus::Error) {
+    show_preset_feedback_dialog(
+        true, text("FaceLock.Preset.ExportErrorTitle", "Unable to Write Preset"), err);
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_instance_mutex);
+    auto& state = g_instance_states[iid];
+    state.settings = current;
+    state.baseline_settings = current;
+    state.has_baseline = true;
+    state.config_name = saved_name.empty() ? meta.name : saved_name;
+    state.status = ConfigStatus::Saved;
+  }
+  notify_compact_reset_settings_changed(iid);
+  show_preset_feedback_dialog(
+      false,
+      text("FaceLock.Preset.ExportSuccessTitle", "Preset Exported Successfully"),
+      std::string("Exported configuration preset '") +
+          (saved_name.empty() ? meta.name : saved_name) + "'.");
+#else
+  (void)json;
+#endif
+  return false;
+}
+
+bool on_import_preset_clicked(obs_properties_t* props, obs_property_t*, void* data) {
+  auto* src = static_cast<obs_source_t*>(data);
+  if (!src) return false;
+#ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
+  std::string json;
+  std::string default_name;
+  std::string err;
+  const FileDialogStatus dlg = show_import_preset_dialog(kMaxPresetFileBytes, json, default_name, err);
+  if (dlg == FileDialogStatus::Cancelled) {
+    return false;
+  }
+  if (dlg == FileDialogStatus::Error) {
+    show_preset_feedback_dialog(
+        true, text("FaceLock.Preset.ImportErrorTitle", "Unable to Read Preset"), err);
+    return false;
+  }
+
+  obs_data_t* st = obs_source_get_settings(src);
+  if (!st) return false;
+  const FilterSettings prev = read_filter_settings(st);
+
+  const PresetImportResult res = import_configuration_preset_json(json, &prev);
+  if (!res.ok) {
+    obs_data_release(st);
+    show_preset_feedback_dialog(
+        true, text("FaceLock.Preset.InvalidTitle", "Invalid Preset File"), res.error);
+    return false;
+  }
+
+  const auto* instance_id_ptr = static_cast<const uint64_t*>(obs_properties_get_param(props));
+  const uint64_t iid = instance_id_ptr ? *instance_id_ptr : 0;
+
+  {
+    std::lock_guard<std::mutex> lock(g_instance_mutex);
+    auto& state = g_instance_states[iid];
+    state.undo_settings = prev;
+    state.undo_config_name = state.config_name;
+    state.has_undo_import = true;
+    state.settings = res.settings;
+    state.baseline_settings = res.settings;
+    state.has_baseline = true;
+    state.config_name = !res.metadata.name.empty()
+                            ? res.metadata.name
+                            : (!default_name.empty() ? default_name : "Imported Preset");
+    state.status = ConfigStatus::Loaded;
+  }
+
+  for (const auto& d : all_setting_descriptors()) {
+    if (!d.exportable_in_preset) continue;
+    write_setting_to_obs(st, d.key, res.settings, false);
+  }
+  obs_source_update(src, st);
+  update_property_visibility(props, res.settings);
+  refresh_reset_icon_state(props, res.settings);
+  obs_data_release(st);
+
+  std::string summary = "Imported configuration preset '";
+  summary += (!res.metadata.name.empty() ? res.metadata.name : default_name);
+  summary += "'.";
+  if (!res.migrated_keys.empty()) {
+    summary += "\nMigrated legacy settings: " + std::to_string(res.migrated_keys.size()) + ".";
+  }
+  if (!res.ignored_keys.empty()) {
+    summary += "\nIgnored unsupported settings: " + std::to_string(res.ignored_keys.size()) + ".";
+  }
+  show_preset_feedback_dialog(
+      false, text("FaceLock.Preset.ImportSuccessTitle", "Preset Imported Successfully"), summary);
+  return true;
+#else
+  (void)props;
+  return false;
+#endif
+}
+
+bool on_undo_import_clicked(obs_properties_t* props, obs_property_t*, void* data) {
+  auto* src = static_cast<obs_source_t*>(data);
+  if (!src) return false;
+
+  const auto* instance_id_ptr = static_cast<const uint64_t*>(obs_properties_get_param(props));
+  const uint64_t iid = instance_id_ptr ? *instance_id_ptr : 0;
+
+  FilterSettings restore{};
+  std::string restore_name;
+  {
+    std::lock_guard<std::mutex> lock(g_instance_mutex);
+    auto it = g_instance_states.find(iid);
+    if (it == g_instance_states.end() || !it->second.has_undo_import) {
+      return false;
+    }
+    restore = it->second.undo_settings;
+    restore_name = it->second.undo_config_name;
+    it->second.has_undo_import = false;
+    it->second.settings = restore;
+    it->second.config_name = restore_name.empty() ? "Unsaved Configuration" : restore_name;
+    it->second.status = (it->second.has_baseline &&
+                         are_exportable_settings_equal(restore, it->second.baseline_settings))
+                            ? ConfigStatus::Loaded
+                            : (it->second.has_baseline ? ConfigStatus::Modified : ConfigStatus::Unsaved);
+  }
+
+  obs_data_t* st = obs_source_get_settings(src);
+  if (!st) return false;
+  for (const auto& d : all_setting_descriptors()) {
+    if (!d.exportable_in_preset) continue;
+    write_setting_to_obs(st, d.key, restore, false);
+  }
+  obs_source_update(src, st);
+  update_property_visibility(props, restore);
+  refresh_reset_icon_state(props, restore);
+  obs_data_release(st);
+  return true;
+}
+
 void add_property_reset_btn(obs_properties_t* grp,
                             const char* key,
                             const char* display_label,
@@ -450,24 +651,61 @@ uint64_t allocate_filter_instance_id() {
 
 void register_filter_instance(uint64_t instance_id, const FilterSettings& settings) {
   std::lock_guard<std::mutex> lock(g_instance_mutex);
-  g_instance_settings[instance_id] = settings;
+  FilterInstanceUiState& st = g_instance_states[instance_id];
+  st.settings = settings;
+  st.baseline_settings = settings;
+  st.has_baseline = false;
+  st.config_name = "Unsaved Configuration";
+  st.status = ConfigStatus::Unsaved;
 }
 
 void update_filter_instance_settings(uint64_t instance_id, const FilterSettings& settings) {
   std::lock_guard<std::mutex> lock(g_instance_mutex);
-  g_instance_settings[instance_id] = settings;
+  FilterInstanceUiState& st = g_instance_states[instance_id];
+  st.settings = settings;
+  if (st.has_baseline) {
+    if (are_exportable_settings_equal(settings, st.baseline_settings)) {
+      if (st.status == ConfigStatus::Modified) {
+        st.status = ConfigStatus::Loaded;
+      }
+    } else {
+      st.status = ConfigStatus::Modified;
+    }
+  } else {
+    st.status = are_exportable_settings_equal(settings, factory_default_settings())
+                    ? ConfigStatus::Unsaved
+                    : ConfigStatus::Modified;
+  }
 }
 
 void unregister_filter_instance(uint64_t instance_id) {
   std::lock_guard<std::mutex> lock(g_instance_mutex);
-  g_instance_settings.erase(instance_id);
+  g_instance_states.erase(instance_id);
 }
 
 bool get_filter_instance_settings(uint64_t instance_id, FilterSettings& out_settings) {
   std::lock_guard<std::mutex> lock(g_instance_mutex);
-  auto it = g_instance_settings.find(instance_id);
-  if (it == g_instance_settings.end()) return false;
-  out_settings = it->second;
+  auto it = g_instance_states.find(instance_id);
+  if (it == g_instance_states.end()) return false;
+  out_settings = it->second.settings;
+  return true;
+}
+
+bool get_filter_instance_preset_ui_state(uint64_t instance_id,
+                                         std::string& out_config_name,
+                                         std::string& out_status_text,
+                                         bool& out_has_undo) {
+  std::lock_guard<std::mutex> lock(g_instance_mutex);
+  auto it = g_instance_states.find(instance_id);
+  if (it == g_instance_states.end()) {
+    out_config_name = "Unsaved Configuration";
+    out_status_text = config_status_label(ConfigStatus::Unsaved);
+    out_has_undo = false;
+    return false;
+  }
+  out_config_name = it->second.config_name;
+  out_status_text = config_status_label(it->second.status);
+  out_has_undo = it->second.has_undo_import;
   return true;
 }
 
@@ -518,6 +756,63 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status,
   obs_properties_add_group(props, "group_backend",
                            text("FaceLock.Group.Backend", "Backend Status"),
                            OBS_GROUP_NORMAL, backend_grp);
+
+  // 1b. Configuration Presets (Portable JSON Import/Export)
+  obs_properties_t* cfg_grp = obs_properties_create();
+  std::string cfg_name = "Unsaved Configuration";
+  std::string cfg_status = "Unsaved Configuration";
+  bool has_undo = false;
+  get_filter_instance_preset_ui_state(instance_id, cfg_name, cfg_status, has_undo);
+
+  obs_property_t* p_imp = obs_properties_add_button2(
+      cfg_grp, "preset_import_btn",
+      text("FaceLock.Preset.Import", "Import Preset..."),
+      on_import_preset_clicked, source);
+  obs_property_t* p_exp = obs_properties_add_button2(
+      cfg_grp, "preset_export_btn",
+      text("FaceLock.Preset.Export", "Export Preset..."),
+      on_export_preset_clicked, source);
+  obs_property_t* p_undo = obs_properties_add_button2(
+      cfg_grp, "preset_undo_btn",
+      text("FaceLock.Preset.UndoImport", "Undo Last Import"),
+      on_undo_import_clicked, source);
+
+#ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
+  obs_property_set_long_description(
+      p_imp, wrap_reset_tooltip("Import a complete Face Lock configuration preset (.json).",
+                                instance_id, "preset_action_import").c_str());
+  obs_property_set_long_description(
+      p_exp, wrap_reset_tooltip("Export the complete Face Lock configuration to a portable .json preset.",
+                                instance_id, "preset_action_export").c_str());
+  obs_property_set_long_description(
+      p_undo, wrap_reset_tooltip("Restore the configuration snapshot from before the last import.",
+                                 instance_id, "preset_action_undo").c_str());
+  obs_property_set_enabled(p_undo, has_undo);
+#else
+  obs_property_set_enabled(p_imp, false);
+  obs_property_set_enabled(p_exp, false);
+  obs_property_set_enabled(p_undo, false);
+  obs_property_set_long_description(
+      p_imp, "Interactive preset file dialogs require a Qt-enabled build (ENABLE_QT=ON).");
+  obs_property_set_long_description(
+      p_exp, "Interactive preset file dialogs require a Qt-enabled build (ENABLE_QT=ON).");
+#endif
+
+  obs_property_t* p_cfg_name = obs_properties_add_text(
+      cfg_grp, "preset_current_name",
+      text("FaceLock.Preset.CurrentConfig", "Configuration"), OBS_TEXT_INFO);
+  obs_property_set_long_description(
+      p_cfg_name, wrap_reset_tooltip(cfg_name, instance_id, "preset_info_name").c_str());
+
+  obs_property_t* p_cfg_status = obs_properties_add_text(
+      cfg_grp, "preset_current_status",
+      text("FaceLock.Preset.Status", "Status"), OBS_TEXT_INFO);
+  obs_property_set_long_description(
+      p_cfg_status, wrap_reset_tooltip(cfg_status, instance_id, "preset_info_status").c_str());
+
+  obs_properties_add_group(props, "group_config_presets",
+                           text("FaceLock.Group.ConfigPresets", "Configuration Presets"),
+                           OBS_GROUP_NORMAL, cfg_grp);
 
   // 2. Stabilization
   obs_properties_t* stab_grp = obs_properties_create();

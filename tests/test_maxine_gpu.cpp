@@ -1,6 +1,7 @@
 #include "effects/effect-stack.hpp"
 #include "filter/settings.hpp"
 #include "filter/settings-registry.hpp"
+#include "presets/configuration-preset.hpp"
 #include "gpu/d3d11-interop.hpp"
 #include "gpu/gpu-compute-pipeline.hpp"
 #include "maxine/landmark-tracker.hpp"
@@ -2079,6 +2080,24 @@ bool run_active_effect_gpu_compute_rendering_tests(ID3D11Device* device,
     reset_all_settings(mod);
     if (!render_case(mod, true, false, false, px_reset_all) ||
         !check_stats("Reset All Settings", px_reset_all, src_ref, true, true)) {
+      return false;
+    }
+
+    // Portable JSON preset import round-trip into GPU Compute rendering
+    FilterSettings fx_preset = def_s;
+    fx_preset.fx_reshape_enabled = true;
+    fx_preset.fx_eye_size = 0.30f;
+    fx_preset.beauty_enabled = true;
+    fx_preset.beauty_skin_brightness = 0.30f;
+    const std::string json = export_configuration_preset_json(fx_preset, {"GPU Preset Test"}, "0.1.0");
+    const PresetImportResult imp = import_configuration_preset_json(json, &def_s);
+    if (!imp.ok) {
+      std::cerr << "[FAIL] JSON preset import in GPU test failed: " << imp.error << "\n";
+      return false;
+    }
+    std::vector<uint8_t> px_imp;
+    if (!render_case(imp.settings, true, true, true, px_imp) ||
+        !check_stats("JSON Preset Import (126pt + FX + Beauty)", px_imp, src_ref, true, true)) {
       return false;
     }
   }

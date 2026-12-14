@@ -9,6 +9,7 @@ Complete 1-to-1 reference of every OBS Studio property exposed by **Face Lock (N
 - **Level 4 — Complete Filter Reset:** **Reset All Settings** (explicitly labeled at the bottom of the panel) and the native OBS **Defaults** button restore every plugin setting to the authoritative factory defaults without modifying other OBS filters or deleting diagnostic files. Existing saved configurations retain their explicitly saved values on load.
 - **Viewport Stability:** Ordinary value changes (sliders, spinboxes, checkboxes, and `Custom` preset transitions) update runtime settings, preset dropdowns, and reset-icon states **in place** without rebuilding the properties UI. Structural refreshes (showing/hiding dependent controls, applying presets, or resets) preserve the visible property anchor relative to the viewport.
 - **Compatibility Fallback:** In builds with `ENABLE_QT=OFF` or if the scoped Qt layout adapter cannot verify a properties container, OBS's native stacked reset buttons remain intact and functional.
+- **Portable Configuration Presets:** Use the **Configuration Presets** section near the top of the panel (**Import Preset...**, **Export Preset...**, **Undo Last Import**) to save and share complete `.json` filter configurations. See [configuration-presets.md](configuration-presets.md).
 
 ---
 
