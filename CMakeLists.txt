@@ -99,7 +99,7 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
   find_package(libobs REQUIRED)
   target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE OBS::libobs obs_face_lock_core)
   if(WIN32)
-    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE d3d11 dxgi)
+    target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE d3d11 dxgi d3dcompiler)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   endif()
   target_compile_features(${CMAKE_PROJECT_NAME} PRIVATE cxx_std_20)
@@ -154,9 +154,17 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
     src/maxine/landmark-tracker.cpp
     src/gpu/d3d11-interop.hpp
     src/gpu/d3d11-interop.cpp
+    src/gpu/gpu-compute-pipeline.hpp
+    src/gpu/gpu-compute-pipeline.cpp
   )
 
   set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data/shaders/face-lock-compute.hlsl")
+    set_source_files_properties(
+      "${CMAKE_CURRENT_SOURCE_DIR}/data/shaders/face-lock-compute.hlsl"
+      PROPERTIES VS_TOOL_OVERRIDE "None"
+    )
+  endif()
 
   # Live Windows GPU + D3D11/CUDA + Maxine AR SDK integration test
   if(WIN32 AND FACE_LOCK_HAS_LEGACY_MAXINE_HEADERS)
@@ -168,6 +176,8 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
       src/maxine/landmark-tracker.cpp
       src/gpu/d3d11-interop.hpp
       src/gpu/d3d11-interop.cpp
+      src/gpu/gpu-compute-pipeline.hpp
+      src/gpu/gpu-compute-pipeline.cpp
     )
     target_link_libraries(obs_face_lock_gpu_test PRIVATE obs_face_lock_core d3d11 dxgi d3dcompiler windowscodecs ole32)
     target_include_directories(obs_face_lock_gpu_test PRIVATE "${FACE_LOCK_LEGACY_MAXINE_INCLUDE}")

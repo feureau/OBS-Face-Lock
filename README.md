@@ -79,6 +79,7 @@ Screenshot and video comparison captures are tracked in the [Documentation Media
   - **Skin Tone & Lighting:** **Skin Brightness**, **Skin Warmth**, **Skin Saturation**, and **Highlight Softening / Shine Reduction**.
   - **Localized Retouching:** **Under-Eye Correction**, **Eye Brightening**, and open-mouth **Teeth Whitening**, plus **Beauty Mask Preview** diagnostic mode.
 - **Diagnostics:** Optional GPU debug overlay (bbox, landmarks, anchor & target crosshairs), rate-limited OBS `[diag]` logging, 7 diagnostic isolation modes, and optional CSV telemetry export (`%TEMP%\obs-face-lock-diag.csv`).
+- **GPU-First Compute & Rendering (GPU0–GPU4):** Native D3D11 Compute (`face-lock-compute.hlsl`) is the production default (`geometry_backend = "gpu_compute"`, automatic CPU fallback enabled), feeding a `64×1` `GS_RGBA32F` parameter texture directly to `mask-atlas.effect` (`RGBA8`), `beauty.effect` (`Enhanced Bilateral`, `Guided Filter`, `Fast Guided Filter`, `Original Bilateral`), `displacement.effect` (`RG16F`), and `stabilize.effect` with zero GPU→CPU→GPU readback. See [GPU Processing Architecture](docs/gpu-processing-architecture.md).
 
 > [!IMPORTANT]
 > **Multi-Person Tracking & Active Speaker Detection (ASD)** are **not** yet active. The UI includes a placeholder section for Gate G4, and legacy AR SDK v0.8.7 does not include ASD. See the [Roadmap](#known-limitations--roadmap).

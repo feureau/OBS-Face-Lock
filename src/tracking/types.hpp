@@ -232,4 +232,27 @@ enum class BeautyQuality : int {
   High = 2,
 };
 
+enum class GeometryBackend : int {
+  GpuCompute = 0,
+  CpuCompatibility = 1,
+};
+
+enum class FacialMaskBackend : int {
+  GpuAtlas = 0,
+  AnalyticalGpu = 1,
+};
+
+enum class DeformationBackend : int {
+  Auto = 0,
+  AnalyticalGpu = 1,
+  GpuDisplacementMap = 2,
+};
+
+enum class BeautyFilterAlgorithm : int {
+  OriginalBilateral = 0,
+  EnhancedBilateral = 1,
+  GuidedFilter = 2,
+  FastGuidedFilter = 3,
+};
+
 } // namespace face_lock

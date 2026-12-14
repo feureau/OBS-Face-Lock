@@ -135,3 +135,13 @@ These controls (`multi_person`, `target_selection`, `max_tracked_people`) are pr
 | **Highlight Softening / Shine (%)** | `beauty_shine_reduction` | `0–100%` | `0%` | Localized highlight compression |
 | **Eye Brightening (%)** | `beauty_eye_brightening` | `0–100%` | `0%` | Conservative inner-eye sclera lift |
 | **Teeth Whitening (%)** | `beauty_teeth_whitening` | `0–100%` | `0%` | Conservative low-chroma whitening (active only when mouth is open) |
+| **Beauty Filtering Algorithm** | `beauty_filter_algorithm` | `original_bilateral`, `enhanced_bilateral`, `guided_filter`, `fast_guided_filter` | `enhanced_bilateral` | GPU2 skin-smoothing filter algorithm |
+
+### Processing Backends (GPU0–GPU4)
+
+| Setting | Key | Values / Range | Default | Notes |
+|---|---|---|---|---|
+| **Geometry Processing Backend** | `geometry_backend` | `gpu_compute`, `cpu` | `gpu_compute` | Native D3D11 Compute (`gpu_compute`) or CPU compatibility |
+| **Automatic CPU Fallback** | `geometry_auto_fallback` | `true` / `false` | `true` | Falls back to CPU if GPU Compute fails to initialize or execute |
+| **Facial Mask Backend** | `facial_mask_backend` | `gpu_atlas`, `analytical` | `gpu_atlas` | Packed `RGBA8` ROI mask atlas with GPU feathering or per-pixel analytical |
+| **Deformation Backend** | `deformation_backend` | `auto`, `analytical`, `displacement_map` | `auto` | `Auto` uses `RG16F` displacement map at `≥1440p` or `≥3` active warp groups |

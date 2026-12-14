@@ -160,7 +160,8 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
   } else if (prop_name && std::string_view(prop_name).starts_with("beauty_") &&
              std::string_view(prop_name) != "beauty_enabled" &&
              std::string_view(prop_name) != "beauty_master_strength" &&
-             std::string_view(prop_name) != "beauty_quality") {
+             std::string_view(prop_name) != "beauty_quality" &&
+             std::string_view(prop_name) != "beauty_filter_algorithm") {
     obs_data_set_string(settings, "beauty_preset", "custom");
   }
 
@@ -230,6 +231,7 @@ bool on_property_modified(obs_properties_t* props, obs_property_t* property, obs
   set_visible(props, "beauty_reset", s.beauty_enabled);
   set_visible(props, "beauty_master_strength", s.beauty_enabled);
   set_visible(props, "beauty_quality", s.beauty_enabled);
+  set_visible(props, "beauty_filter_algorithm", s.beauty_enabled);
   set_visible(props, "beauty_skin_smoothing", s.beauty_enabled);
   set_visible(props, "beauty_detail_preservation", s.beauty_enabled);
   set_visible(props, "beauty_blemish_softening", s.beauty_enabled);
@@ -311,6 +313,11 @@ void populate_filter_defaults(obs_data_t* settings) {
   obs_data_set_default_int(settings, "landmark_count", def.landmark_count);
   obs_data_set_default_string(settings, "stabilization_geometry", to_string(def.stabilization_geometry));
   obs_data_set_default_bool(settings, "temporal_optimization", def.temporal_optimization);
+  obs_data_set_default_string(settings, "geometry_backend", to_string(def.geometry_backend));
+  obs_data_set_default_bool(settings, "geometry_auto_fallback", def.geometry_auto_fallback);
+  obs_data_set_default_string(settings, "facial_mask_backend", to_string(def.facial_mask_backend));
+  obs_data_set_default_string(settings, "deformation_backend", to_string(def.deformation_backend));
+  obs_data_set_default_string(settings, "beauty_filter_algorithm", to_string(def.beauty_filter_algorithm));
   obs_data_set_default_bool(settings, "fx_reshape_enabled", def.fx_reshape_enabled);
   obs_data_set_default_string(settings, "fx_reshape_preset", to_string(def.fx_reshape_preset));
   obs_data_set_default_double(settings, "fx_reshape_strength", def.fx_reshape_strength * 100.0);
@@ -420,6 +427,13 @@ FilterSettings read_filter_settings(obs_data_t* settings) {
   s.landmark_count = static_cast<int>(obs_data_get_int(settings, "landmark_count"));
   s.stabilization_geometry = parse_stabilization_geometry(obs_data_get_string(settings, "stabilization_geometry"));
   s.temporal_optimization = obs_data_get_bool(settings, "temporal_optimization");
+  s.geometry_backend = parse_geometry_backend(obs_data_get_string(settings, "geometry_backend"));
+  s.geometry_auto_fallback = obs_data_has_user_value(settings, "geometry_auto_fallback")
+                                 ? obs_data_get_bool(settings, "geometry_auto_fallback")
+                                 : true;
+  s.facial_mask_backend = parse_facial_mask_backend(obs_data_get_string(settings, "facial_mask_backend"));
+  s.deformation_backend = parse_deformation_backend(obs_data_get_string(settings, "deformation_backend"));
+  s.beauty_filter_algorithm = parse_beauty_filter_algorithm(obs_data_get_string(settings, "beauty_filter_algorithm"));
   s.fx_reshape_enabled = obs_data_get_bool(settings, "fx_reshape_enabled");
   s.fx_reshape_preset = parse_reshaping_preset(obs_data_get_string(settings, "fx_reshape_preset"));
   s.fx_reshape_strength = static_cast<float>(obs_data_get_double(settings, "fx_reshape_strength") * 0.01);
@@ -752,6 +766,14 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status, obs_sour
   add_string_list_item(p_bt_qual, "FaceLock.BeautyQuality.Balanced", "Balanced", "balanced");
   add_string_list_item(p_bt_qual, "FaceLock.BeautyQuality.High", "High", "high");
 
+  obs_property_t* p_bt_algo = obs_properties_add_list(
+      bt_grp, "beauty_filter_algorithm", text("FaceLock.BeautyFilterAlgorithm", "Beauty Filtering Algorithm"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_bt_algo, "FaceLock.BeautyAlgo.OriginalBilateral", "Original Bilateral", "original_bilateral");
+  add_string_list_item(p_bt_algo, "FaceLock.BeautyAlgo.EnhancedBilateral", "Enhanced Bilateral (Default)", "enhanced_bilateral");
+  add_string_list_item(p_bt_algo, "FaceLock.BeautyAlgo.GuidedFilter", "Guided Filter", "guided_filter");
+  add_string_list_item(p_bt_algo, "FaceLock.BeautyAlgo.FastGuidedFilter", "Fast Guided Filter", "fast_guided_filter");
+
   obs_properties_add_float_slider(bt_grp, "beauty_master_strength",
                                   text("FaceLock.BeautyMasterStrength", "Master Beauty Strength (%)"),
                                   0.0, 100.0, 1.0);
@@ -831,6 +853,28 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status, obs_sour
 
   obs_properties_add_bool(qual_grp, "temporal_optimization",
                           text("FaceLock.TemporalOptimization", "Maxine Temporal Optimization"));
+
+  obs_property_t* p_geom_be = obs_properties_add_list(
+      qual_grp, "geometry_backend", text("FaceLock.GeometryBackend", "Geometry Processing Backend"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_geom_be, "FaceLock.GeometryBackend.GpuCompute", "GPU Compute (Default)", "gpu_compute");
+  add_string_list_item(p_geom_be, "FaceLock.GeometryBackend.Cpu", "CPU (Compatibility)", "cpu");
+
+  obs_properties_add_bool(qual_grp, "geometry_auto_fallback",
+                          text("FaceLock.GeometryAutoFallback", "Automatic CPU Fallback"));
+
+  obs_property_t* p_mask_be = obs_properties_add_list(
+      qual_grp, "facial_mask_backend", text("FaceLock.FacialMaskBackend", "Facial Mask Backend"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_mask_be, "FaceLock.FacialMaskBackend.GpuAtlas", "GPU Atlas (Default)", "gpu_atlas");
+  add_string_list_item(p_mask_be, "FaceLock.FacialMaskBackend.Analytical", "Analytical GPU (Compatibility)", "analytical");
+
+  obs_property_t* p_def_be = obs_properties_add_list(
+      qual_grp, "deformation_backend", text("FaceLock.DeformationBackend", "Deformation Backend"),
+      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+  add_string_list_item(p_def_be, "FaceLock.DeformationBackend.Auto", "Auto (Default)", "auto");
+  add_string_list_item(p_def_be, "FaceLock.DeformationBackend.Analytical", "Analytical GPU", "analytical");
+  add_string_list_item(p_def_be, "FaceLock.DeformationBackend.DisplacementMap", "GPU Displacement Map", "displacement_map");
   obs_properties_add_int_slider(qual_grp, "lost_face_hold_ms",
                                 text("FaceLock.LostFaceHoldMs", "Lost Face Hold (ms)"),
                                 0, 5000, 50);

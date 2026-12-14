@@ -1,8 +1,10 @@
 #include "effects/effect-stack.hpp"
 #include "filter/settings.hpp"
 #include "gpu/d3d11-interop.hpp"
+#include "gpu/gpu-compute-pipeline.hpp"
 #include "maxine/landmark-tracker.hpp"
 #include "maxine/sdk-loader.hpp"
+#include "tracking/face-geometry.hpp"
 #include "tracking/landmark-anchor.hpp"
 #include "tracking/landmark-mapping.hpp"
 #include "tracking/motion-filter.hpp"
@@ -1465,6 +1467,585 @@ bool run_all_sample_images_geometry_benchmark(ID3D11Device* device, const Maxine
 
 } // namespace
 
+bool run_gpu_compute_parity_and_fallback_tests(ID3D11Device* device,
+                                               ID3D11DeviceContext* ctx,
+                                               const MaxineSdkLoader& loader,
+                                               ID3D11Texture2D* tex,
+                                               uint32_t w,
+                                               uint32_t h) {
+  const std::string shader_path =
+      (std::filesystem::path(FACE_LOCK_SOURCE_DIR) / "data" / "shaders" / "face-lock-compute.hlsl").string();
+
+  // 1. Automatic fallback test: invalid shader path must fail cleanly and report error
+  {
+    GpuComputePipeline bad_pipe;
+    std::string err;
+    if (bad_pipe.ensure_initialized(device, "Z:\\nonexistent\\missing.hlsl", &err)) {
+      std::cerr << "[FAIL] Invalid shader path unexpectedly succeeded\n";
+      return false;
+    }
+    if (err.empty() || bad_pipe.last_error().empty()) {
+      std::cerr << "[FAIL] Missing error message on GPU compute failure\n";
+      return false;
+    }
+    std::cout << "[PASS] GPU compute failure & fallback error reporting: " << err << "\n";
+  }
+
+  // 2. Real Maxine 68-pt & 126-pt detection + multi-frame CPU/GPU parity
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  for (int lm_count : {68, 126}) {
+    std::string err;
+    if (!tracker.ensure_initialized(loader, lm_count, false, &err) ||
+        !interop.transfer_texture_to_bgr(loader, tex, w, h, tracker.stream(), &err)) {
+      std::cerr << "[FAIL] GPU parity tracker init failed: " << err << "\n";
+      return false;
+    }
+    FaceSample base_sample{};
+    if (!tracker.run(interop.bgr_image(), w, h, {1, 1, w, h}, 100'000'000LL, base_sample, &err) ||
+        !base_sample.valid) {
+      std::cerr << "[FAIL] GPU parity tracker run failed: " << err << "\n";
+      return false;
+    }
+
+    for (StabilizationGeometry gmode : {StabilizationGeometry::Rigid10,
+                                        StabilizationGeometry::ExtendedRigid,
+                                        StabilizationGeometry::AdaptiveFullFace,
+                                        StabilizationGeometry::FullFaceExperimental}) {
+      GpuComputePipeline gpu;
+      if (!gpu.ensure_initialized(device, shader_path, &err)) {
+        std::cerr << "[FAIL] GpuComputePipeline init failed: " << err << "\n";
+        return false;
+      }
+
+      FilterSettings s{};
+      s.geometry_backend = GeometryBackend::GpuCompute;
+      s.stabilization_geometry = gmode;
+      s.stabilization_preset = StabilizationPreset::BalancedLock;
+      s.smoothing_algorithm = SmoothingAlgorithm::OneEuro;
+      s.adaptive_smoothing = true;
+      s.position_smoothing = 0.20f;
+      s.scale_smoothing = 0.65f;
+      s.rotation_smoothing = 0.60f;
+      s.motion_responsiveness = 0.85f;
+      s.lock_position = true;
+      s.lock_scale = true;
+      s.lock_rotation = true;
+      s.mirror_horizontal = (lm_count == 126);
+      s.edge_handling = (gmode == StabilizationGeometry::ExtendedRigid) ? EdgeHandling::Clamp : EdgeHandling::Transparent;
+      s.fx_reshape_enabled = true;
+      s.fx_eye_size = 0.25f;
+      s.fx_nose_width = -0.20f;
+      s.fx_face_width = -0.18f;
+      s.fx_lip_size = 0.15f;
+      s.fx_chin_length = 0.12f;
+      s.beauty_enabled = true;
+      s.beauty_skin_smoothing = 0.45f;
+      s.beauty_under_eye = 0.25f;
+
+      ScaleLockController cpu_scale;
+      RollLockController cpu_roll;
+      MotionController cpu_motion;
+      EffectStack cpu_fx;
+      const uint32_t out_w = 1920u, out_h = 1080u;
+      const float base_sc = compute_base_scale(w, h, out_w, out_h);
+
+      double max_anc_err = 0.0, max_sc_err = 0.0, max_rot_err = 0.0, max_off_err = 0.0, max_roi_err = 0.0;
+      for (int f = 0; f < 10; ++f) {
+        FaceSample fs = base_sample;
+        const float dx = static_cast<float>(f) * 3.5f;
+        const float dy = static_cast<float>(f) * -1.8f;
+        for (auto& pt : fs.landmarks_px) {
+          pt.x += dx;
+          pt.y += dy;
+        }
+        fs.box_px.x += dx;
+        fs.box_px.y += dy;
+        const int64_t ts_ns = 100'000'000LL + static_cast<int64_t>(f) * 16'666'667LL;
+        const float dt_sec = (f == 0) ? 0.0f : 0.016666667f;
+
+        // CPU reference
+        const Geometry cpu_g = extract_face_geometry(fs, s.tracking_anchor, 0.15f, gmode, false);
+        const auto sr = cpu_scale.update(cpu_g, s, base_sc, out_h);
+        const auto rr = cpu_roll.update(cpu_g, s);
+        const MotionOutput mo = cpu_motion.update(
+            1, ts_ns, w, h, cpu_g.valid && cpu_g.position_valid, cpu_g.anchor_px,
+            sr.valid || sr.held, sr.correction, rr.valid || rr.held, rr.theta_rad, s,
+            cpu_g.position_confidence);
+        FaceTrackingFrame tf_frame{};
+        tf_frame.frame_id = static_cast<uint64_t>(f + 1);
+        tf_frame.timestamp_ns = ts_ns;
+        tf_frame.source_width = w;
+        tf_frame.source_height = h;
+        tf_frame.faces.resize(1);
+        tf_frame.faces[0].sample = &fs;
+        tf_frame.faces[0].geometry = cpu_g;
+        tf_frame.faces[0].semantic = extract_semantic_landmarks(fs);
+        tf_frame.faces[0].tracking_confidence = fs.quality;
+        tf_frame.faces[0].landmarks_valid = tf_frame.faces[0].semantic.valid;
+        tf_frame.faces[0].pose_valid = fs.pose.has_value();
+        cpu_fx.update(tf_frame, {ts_ns, dt_sec, 1, tf_frame.frame_id}, s);
+        const Transform cpu_xform = compute_transform(
+            w, h, out_w, out_h, s, mo.anchor_px, mo.has_valid_pose,
+            mo.scale_correction, sr.saturated, mo.theta_rad, rr.saturated);
+
+        // GPU Compute
+        const GpuFrameConfig cfg = build_gpu_frame_config(
+            s, fs, w, h, out_w, out_h, dt_sec, 1, f == 0, false, false);
+        if (!gpu.execute(ctx, cfg, fs, nullptr, &err)) {
+          std::cerr << "[FAIL] gpu.execute failed: " << err << "\n";
+          return false;
+        }
+        std::array<float, 64 * 4> p{};
+        if (!gpu.readback_params_for_test(ctx, p, &err)) {
+          std::cerr << "[FAIL] gpu.readback_params_for_test failed: " << err << "\n";
+          return false;
+        }
+
+        const float gpu_anc_x = p[49 * 4 + 0];
+        const float gpu_anc_y = p[49 * 4 + 1];
+        const float gpu_sc = p[50 * 4 + 1];
+        const float gpu_th = p[50 * 4 + 3];
+        const float gpu_off_x = p[1 * 4 + 0];
+        const float gpu_off_y = p[1 * 4 + 1];
+        const float gpu_roi_x = p[28 * 4 + 0];
+        const float gpu_roi_y = p[28 * 4 + 1];
+
+        max_anc_err = std::max<double>(max_anc_err, std::hypot(gpu_anc_x - cpu_g.anchor_px.x, gpu_anc_y - cpu_g.anchor_px.y));
+        max_sc_err = std::max<double>(max_sc_err, std::abs(gpu_sc - mo.scale_correction) / std::max(mo.scale_correction, 0.01f));
+        max_rot_err = std::max<double>(max_rot_err, std::abs(gpu_th - mo.theta_rad) * (180.0 / 3.14159265));
+        max_off_err = std::max<double>(max_off_err, std::hypot(gpu_off_x - cpu_xform.inv_offset.x, gpu_off_y - cpu_xform.inv_offset.y));
+        max_roi_err = std::max<double>(max_roi_err, std::hypot(gpu_roi_x - cpu_fx.beauty_params().masks.roi.x,
+                                                               gpu_roi_y - cpu_fx.beauty_params().masks.roi.y));
+
+        // Verify FX1-FX5 parameter parity on last frame
+        if (f == 9) {
+          const auto& rp = cpu_fx.reshape_params();
+          const auto& bp = cpu_fx.beauty_params();
+          const float eye_err = std::hypot(p[4 * 4 + 0] - rp.right_eye.center_px.x, p[4 * 4 + 1] - rp.right_eye.center_px.y);
+          const float nose_err = std::hypot(p[10 * 4 + 0] - rp.nose.center_px.x, p[10 * 4 + 1] - rp.nose.center_px.y);
+          const float mouth_err = std::hypot(p[13 * 4 + 0] - rp.mouth.center_px.x, p[13 * 4 + 1] - rp.mouth.center_px.y);
+          const float chin_err = std::hypot(p[15 * 4 + 0] - rp.chin.center_px.x, p[15 * 4 + 1] - rp.chin.center_px.y);
+          const float c0_err = std::hypot(p[18 * 4 + 0] - rp.contour_zones[0].center_px.x, p[18 * 4 + 1] - rp.contour_zones[0].center_px.y);
+          const float b_sm_err = std::abs(p[31 * 4 + 0] - bp.skin_smoothing);
+          if (eye_err > 0.5f || nose_err > 0.5f || mouth_err > 0.5f || chin_err > 0.5f || c0_err > 0.5f || b_sm_err > 0.01f) {
+            std::cerr << "[FAIL] FX1-FX5 param parity mismatch lm=" << lm_count
+                      << " eye=" << eye_err << " nose=" << nose_err << " mouth=" << mouth_err
+                      << " chin=" << chin_err << " c0=" << c0_err << " b_sm=" << b_sm_err << "\n";
+            return false;
+          }
+        }
+      }
+
+      if (max_anc_err > 0.25 || max_sc_err > 0.005 || max_rot_err > 0.15 || max_off_err > 0.5 || max_roi_err > 1.5) {
+        std::cerr << "[FAIL] CPU/GPU parity mismatch lm=" << lm_count << " mode=" << to_string(gmode)
+                  << " anc=" << max_anc_err << "px sc=" << (max_sc_err * 100.0) << "% rot=" << max_rot_err
+                  << "deg off=" << max_off_err << "px roi=" << max_roi_err << "px\n";
+        return false;
+      }
+      std::cout << "[PASS] CPU/GPU parity lm=" << lm_count << " mode=" << to_string(gmode)
+                << " anc_err=" << max_anc_err << "px sc_err=" << (max_sc_err * 100.0)
+                << "% rot_err=" << max_rot_err << "deg off_err=" << max_off_err << "px\n";
+    }
+  }
+  return true;
+}
+
+bool run_gpu0_to_gpu4_benchmarks(ID3D11Device* device,
+                                 ID3D11DeviceContext* ctx,
+                                 const MaxineSdkLoader& loader,
+                                 ID3D11Texture2D* tex,
+                                 uint32_t w,
+                                 uint32_t h) {
+  const std::string shader_path =
+      (std::filesystem::path(FACE_LOCK_SOURCE_DIR) / "data" / "shaders" / "face-lock-compute.hlsl").string();
+  GpuComputePipeline gpu;
+  std::string err;
+  if (!gpu.ensure_initialized(device, shader_path, &err)) {
+    std::cerr << "[FAIL] Benchmark GpuComputePipeline init failed: " << err << "\n";
+    return false;
+  }
+
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  if (!tracker.ensure_initialized(loader, 68, false, &err) ||
+      !interop.transfer_texture_to_bgr(loader, tex, w, h, tracker.stream(), &err)) {
+    return false;
+  }
+  FaceSample sample{};
+  if (!tracker.run(interop.bgr_image(), w, h, {1, 1, w, h}, 100'000'000LL, sample, &err) || !sample.valid) {
+    return false;
+  }
+
+  // Create timestamp queries with disjoint check
+  D3D11_QUERY_DESC qd_disjoint{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+  D3D11_QUERY_DESC qd_ts{D3D11_QUERY_TIMESTAMP, 0};
+  ComPtr<ID3D11Query> q_disjoint, q_t0, q_t1;
+  device->CreateQuery(&qd_disjoint, &q_disjoint);
+  device->CreateQuery(&qd_ts, &q_t0);
+  device->CreateQuery(&qd_ts, &q_t1);
+
+  auto measure_gpu_ms = [&](auto&& fn) -> std::pair<double, double> {
+    for (int i = 0; i < 10; ++i) fn();
+    ctx->Flush();
+    std::vector<double> samples_ms;
+    samples_ms.reserve(50);
+    for (int i = 0; i < 50; ++i) {
+      ctx->Begin(q_disjoint.Get());
+      ctx->End(q_t0.Get());
+      fn();
+      ctx->End(q_t1.Get());
+      ctx->End(q_disjoint.Get());
+      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disj{};
+      while (ctx->GetData(q_disjoint.Get(), &disj, sizeof(disj), 0) == S_FALSE) {}
+      UINT64 t0 = 0, t1 = 0;
+      while (ctx->GetData(q_t0.Get(), &t0, sizeof(t0), 0) == S_FALSE) {}
+      while (ctx->GetData(q_t1.Get(), &t1, sizeof(t1), 0) == S_FALSE) {}
+      if (!disj.Disjoint && disj.Frequency > 0 && t1 >= t0) {
+        samples_ms.push_back(static_cast<double>(t1 - t0) * 1000.0 / static_cast<double>(disj.Frequency));
+      }
+    }
+    if (samples_ms.empty()) return {0.0, 0.0};
+    std::sort(samples_ms.begin(), samples_ms.end());
+    return {samples_ms[samples_ms.size() / 2], samples_ms[(samples_ms.size() * 95) / 100]};
+  };
+
+  FilterSettings s{};
+  s.stabilization_preset = StabilizationPreset::BalancedLock;
+  s.smoothing_algorithm = SmoothingAlgorithm::OneEuro;
+  s.adaptive_smoothing = true;
+  s.lock_position = true;
+  s.lock_scale = true;
+  s.lock_rotation = true;
+  s.fx_reshape_enabled = true;
+  s.fx_eye_size = 0.25f;
+  s.fx_nose_width = -0.20f;
+  s.fx_face_width = -0.18f;
+  s.beauty_enabled = true;
+  s.beauty_skin_smoothing = 0.45f;
+
+  // CPU geometry+motion+fx timing
+  ScaleLockController cpu_scale;
+  RollLockController cpu_roll;
+  MotionController cpu_motion;
+  EffectStack cpu_fx;
+  const float base_sc = compute_base_scale(w, h, 1920u, 1080u);
+  for (int i = 0; i < 10; ++i) {
+    const Geometry g = extract_face_geometry(sample, s.tracking_anchor, 0.15f, s.stabilization_geometry, false);
+    const auto sr = cpu_scale.update(g, s, base_sc, 1080u);
+    const auto rr = cpu_roll.update(g, s);
+    cpu_motion.update(1, 100'000'000LL + i * 16'666'667LL, w, h, true, g.anchor_px, true, sr.correction, true, rr.theta_rad, s, g.position_confidence);
+  }
+  const auto c0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 50; ++i) {
+    const Geometry g = extract_face_geometry(sample, s.tracking_anchor, 0.15f, s.stabilization_geometry, false);
+    const auto sr = cpu_scale.update(g, s, base_sc, 1080u);
+    const auto rr = cpu_roll.update(g, s);
+    const MotionOutput mo = cpu_motion.update(1, 200'000'000LL + i * 16'666'667LL, w, h, true, g.anchor_px, true, sr.correction, true, rr.theta_rad, s, g.position_confidence);
+    FaceTrackingFrame tff{};
+    tff.frame_id = static_cast<uint64_t>(i + 1);
+    tff.source_width = w; tff.source_height = h;
+    tff.faces.resize(1);
+    tff.faces[0].sample = &sample;
+    tff.faces[0].geometry = g;
+    tff.faces[0].semantic = extract_semantic_landmarks(sample);
+    tff.faces[0].landmarks_valid = tff.faces[0].semantic.valid;
+    cpu_fx.update(tff, {tff.timestamp_ns, 0.01666f, 1, tff.frame_id}, s);
+    compute_transform(w, h, 1920u, 1080u, s, mo.anchor_px, true, mo.scale_correction, false, mo.theta_rad, false);
+  }
+  const double cpu_avg_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count() / 50.0;
+
+  // GPU Compute dispatch timing
+  D3D11_TEXTURE2D_DESC pdesc{};
+  pdesc.Width = 64; pdesc.Height = 1; pdesc.MipLevels = 1; pdesc.ArraySize = 1;
+  pdesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; pdesc.SampleDesc.Count = 1;
+  pdesc.Usage = D3D11_USAGE_DEFAULT; pdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> obs_param_copy;
+  device->CreateTexture2D(&pdesc, nullptr, &obs_param_copy);
+
+  const GpuFrameConfig cfg = build_gpu_frame_config(s, sample, w, h, 1920u, 1080u, 0.01666f, 1, false, false, false);
+  const auto [gpu_cs_med, gpu_cs_p95] = measure_gpu_ms([&]() {
+    gpu.execute(ctx, cfg, sample, obs_param_copy.Get(), nullptr);
+  });
+
+  std::cout << "[BENCH] CPU geometry+motion+fx avg=" << cpu_avg_ms << "ms | "
+            << "GPU Compute dispatch+copy median=" << gpu_cs_med << "ms p95=" << gpu_cs_p95 << "ms\n";
+  return true;
+}
+
+bool run_active_effect_gpu_compute_rendering_tests(ID3D11Device* device,
+                                                   ID3D11DeviceContext* ctx,
+                                                   const MaxineSdkLoader& loader,
+                                                   ID3D11Texture2D* tex,
+                                                   uint32_t w,
+                                                   uint32_t h) {
+  const std::string cs_path =
+      (std::filesystem::path(FACE_LOCK_SOURCE_DIR) / "data" / "shaders" / "face-lock-compute.hlsl").string();
+  GpuComputePipeline gpu;
+  std::string err;
+  if (!gpu.ensure_initialized(device, cs_path, &err)) {
+    std::cerr << "[FAIL] Active-effect render test GpuComputePipeline init failed: " << err << "\n";
+    return false;
+  }
+
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  if (!tracker.ensure_initialized(loader, 68, false, &err) ||
+      !interop.transfer_texture_to_bgr(loader, tex, w, h, tracker.stream(), &err)) {
+    return false;
+  }
+  FaceSample sample{};
+  if (!tracker.run(interop.bgr_image(), w, h, {1, 1, w, h}, 100'000'000LL, sample, &err) || !sample.valid) {
+    return false;
+  }
+
+  const char* render_hlsl = R"(
+    Texture2D image : register(t0);
+    Texture2D gpu_params : register(t1);
+    SamplerState linear_clamp : register(s0);
+    SamplerState point_clamp : register(s1);
+    cbuffer RenderCB : register(b0) {
+      float4 sizes; // (src_w, src_h, out_w, out_h)
+      float4 flags; // (use_reshape, use_beauty, 0, 0)
+    };
+    struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+    VSOut VSMain(uint id : SV_VertexID) {
+      VSOut o;
+      float2 uv = float2((id << 1) & 2, id & 2);
+      o.uv = uv;
+      o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      return o;
+    }
+    float4 LoadP(float idx) {
+      return gpu_params.Sample(point_clamp, float2((idx + 0.5) / 64.0, 0.5));
+    }
+    float2 ApplyEye(float2 p, float4 cr, float4 ax, float4 st) {
+      if (abs(ax.z) <= 0.001 && abs(ax.w) <= 0.001 && dot(st.xy, st.xy) <= 0.001 && abs(st.z) <= 0.001) return p;
+      float2 d = p - cr.xy, u = ax.xy, v = float2(-u.y, u.x);
+      float lx = dot(d, u), ly = dot(d, v);
+      float r2 = (lx / max(cr.z, 1.0)) * (lx / max(cr.z, 1.0)) + (ly / max(cr.w, 1.0)) * (ly / max(cr.w, 1.0));
+      if (r2 >= 1.0) return p;
+      float t = 1.0 - r2; float w = t * t;
+      return cr.xy + u * (lx * exp(-ax.z * w)) + v * (ly * exp(-ax.w * w)) + st.xy * w;
+    }
+    float EllipseMask(float2 p, float4 cr, float2 u, float2 v, float fs) {
+      float2 d = p - cr.xy;
+      float nx = dot(d, u) / max(cr.z, 1.0);
+      float ny = dot(d, v) / max(cr.w, 1.0);
+      return 1.0 - smoothstep(fs, 1.0, sqrt(nx * nx + ny * ny));
+    }
+    float4 PSMain(VSOut v_in) : SV_Target {
+      float4 t0 = LoadP(0.0);
+      float4 t1 = LoadP(1.0);
+      float2 out_px = v_in.uv * sizes.zw;
+      float2 src_px = float2(dot(t0.xy, out_px), dot(t0.zw, out_px)) + t1.xy;
+      if (flags.x > 0.5 && LoadP(2.0).x > 0.5) {
+        src_px = ApplyEye(src_px, LoadP(4.0), LoadP(5.0), LoadP(6.0));
+        src_px = ApplyEye(src_px, LoadP(7.0), LoadP(8.0), LoadP(9.0));
+      }
+      float2 uv = src_px / sizes.xy;
+      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return float4(0, 0, 0, 0);
+      float4 orig = image.Sample(linear_clamp, uv);
+      float3 rgb = orig.rgb;
+      if (flags.y > 0.5) {
+        float4 bf = LoadP(27.0);
+        float4 bcol = LoadP(32.0);
+        float4 btex = LoadP(31.0);
+        float4 fcr = LoadP(29.0);
+        float4 fuv = LoadP(30.0);
+        float skin = EllipseMask(src_px, fcr, fuv.xy, fuv.zw, 0.55);
+        if (bf.x > 0.5 && skin > 0.005) {
+          float2 step_uv = float2(2.0 / sizes.x, 2.0 / sizes.y);
+          float3 blur = (image.Sample(linear_clamp, uv + float2(step_uv.x, 0)).rgb +
+                         image.Sample(linear_clamp, uv - float2(step_uv.x, 0)).rgb +
+                         image.Sample(linear_clamp, uv + float2(0, step_uv.y)).rgb +
+                         image.Sample(linear_clamp, uv - float2(0, step_uv.y)).rgb) * 0.25;
+          rgb = lerp(rgb, lerp(rgb, blur, 1.0 - btex.y * 0.5), saturate(skin * btex.x));
+        }
+        if (bf.y > 0.5 && skin > 0.005) {
+          float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+          float roll = 1.0 - smoothstep(0.65, 1.0, luma);
+          rgb = lerp(rgb, max(rgb + rgb * (bcol.x * 0.28 * roll) + bcol.x * 0.03 * roll, 0.0), skin);
+        }
+      }
+      return float4(saturate(rgb), orig.a);
+    }
+  )";
+
+  ComPtr<ID3DBlob> vs_b, ps_b, err_b;
+  if (FAILED(D3DCompile(render_hlsl, std::strlen(render_hlsl), nullptr, nullptr, nullptr, "VSMain", "vs_5_0", 0, 0, &vs_b, &err_b)) ||
+      FAILED(D3DCompile(render_hlsl, std::strlen(render_hlsl), nullptr, nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, &ps_b, &err_b))) {
+    std::cerr << "[FAIL] Active-effect test shader compile failed\n";
+    return false;
+  }
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  device->CreateVertexShader(vs_b->GetBufferPointer(), vs_b->GetBufferSize(), nullptr, &vs);
+  device->CreatePixelShader(ps_b->GetBufferPointer(), ps_b->GetBufferSize(), nullptr, &ps);
+
+  D3D11_TEXTURE2D_DESC pdesc{};
+  pdesc.Width = 64; pdesc.Height = 1; pdesc.MipLevels = 1; pdesc.ArraySize = 1;
+  pdesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; pdesc.SampleDesc.Count = 1;
+  pdesc.Usage = D3D11_USAGE_DEFAULT; pdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> gpu_params_srv_tex;
+  ComPtr<ID3D11ShaderResourceView> gpu_params_srv, src_srv;
+  device->CreateTexture2D(&pdesc, nullptr, &gpu_params_srv_tex);
+  device->CreateShaderResourceView(gpu_params_srv_tex.Get(), nullptr, &gpu_params_srv);
+  device->CreateShaderResourceView(tex, nullptr, &src_srv);
+
+  D3D11_TEXTURE2D_DESC odesc{};
+  odesc.Width = w; odesc.Height = h; odesc.MipLevels = 1; odesc.ArraySize = 1;
+  odesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; odesc.SampleDesc.Count = 1;
+  odesc.Usage = D3D11_USAGE_DEFAULT; odesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+  ComPtr<ID3D11Texture2D> out_tex, stg_tex;
+  ComPtr<ID3D11RenderTargetView> out_rtv;
+  device->CreateTexture2D(&odesc, nullptr, &out_tex);
+  device->CreateRenderTargetView(out_tex.Get(), nullptr, &out_rtv);
+  odesc.Usage = D3D11_USAGE_STAGING; odesc.BindFlags = 0; odesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&odesc, nullptr, &stg_tex);
+
+  struct CB { float sizes[4]; float flags[4]; };
+  D3D11_BUFFER_DESC cbd{sizeof(CB), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  ComPtr<ID3D11Buffer> cb;
+  device->CreateBuffer(&cbd, nullptr, &cb);
+
+  D3D11_SAMPLER_DESC sd{};
+  sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  ComPtr<ID3D11SamplerState> samp_lin, samp_pt;
+  device->CreateSamplerState(&sd, &samp_lin);
+  sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+  device->CreateSamplerState(&sd, &samp_pt);
+
+  auto render_case = [&](const FilterSettings& s, bool reset, bool use_r, bool use_b, std::vector<uint8_t>& out_px) -> bool {
+    const GpuFrameConfig cfg = build_gpu_frame_config(s, sample, w, h, w, h, 0.01666f, 1, reset, false, false);
+    std::string gerr;
+    if (!gpu.execute(ctx, cfg, sample, gpu_params_srv_tex.Get(), &gerr)) return false;
+
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    CB cdata{{static_cast<float>(w), static_cast<float>(h), static_cast<float>(w), static_cast<float>(h)},
+             {use_r ? 1.0f : 0.0f, use_b ? 1.0f : 0.0f, 0.0f, 0.0f}};
+    std::memcpy(m.pData, &cdata, sizeof(CB));
+    ctx->Unmap(cb.Get(), 0);
+
+    D3D11_VIEWPORT vp{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+    ID3D11RenderTargetView* rtv = out_rtv.Get();
+    ID3D11ShaderResourceView* srvs[2] = {src_srv.Get(), gpu_params_srv.Get()};
+    ID3D11SamplerState* samps[2] = {samp_lin.Get(), samp_pt.Get()};
+    ID3D11Buffer* cbs[1] = {cb.Get()};
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->IASetInputLayout(nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, cbs);
+    ctx->PSSetShaderResources(0, 2, srvs);
+    ctx->PSSetSamplers(0, 2, samps);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 2, null_srvs);
+
+    ctx->CopyResource(stg_tex.Get(), out_tex.Get());
+    ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &m);
+    out_px.resize(static_cast<size_t>(w) * h * 4);
+    for (uint32_t y = 0; y < h; ++y) {
+      std::memcpy(out_px.data() + y * w * 4, static_cast<const uint8_t*>(m.pData) + y * m.RowPitch, w * 4);
+    }
+    ctx->Unmap(stg_tex.Get(), 0);
+    return true;
+  };
+
+  auto check_stats = [&](const char* name, const std::vector<uint8_t>& px, const std::vector<uint8_t>& ref,
+                         bool expect_diff, bool allow_transparent_borders = false) -> bool {
+    uint64_t luma_sum = 0;
+    uint32_t min_a = 255, max_a = 0, opaque_cnt = 0, diff_cnt = 0;
+    for (size_t i = 0; i < px.size(); i += 4) {
+      luma_sum += px[i] + px[i + 1] + px[i + 2];
+      min_a = std::min<uint32_t>(min_a, px[i + 3]);
+      max_a = std::max<uint32_t>(max_a, px[i + 3]);
+      if (px[i + 3] >= 250) ++opaque_cnt;
+      if (std::abs(int(px[i]) - int(ref[i])) > 2 ||
+          std::abs(int(px[i + 1]) - int(ref[i + 1])) > 2 ||
+          std::abs(int(px[i + 2]) - int(ref[i + 2])) > 2) {
+        ++diff_cnt;
+      }
+    }
+    const bool alpha_ok = allow_transparent_borders ? (max_a >= 250 && opaque_cnt > (px.size() / 8)) : (min_a >= 250);
+    if (luma_sum == 0 || !alpha_ok) {
+      std::cerr << "[FAIL] " << name << " invisible/transparent! luma_sum=" << luma_sum
+                << " min_a=" << min_a << " max_a=" << max_a << " opaque=" << opaque_cnt << "\n";
+      return false;
+    }
+    if (expect_diff && diff_cnt < 50) {
+      std::cerr << "[FAIL] " << name << " produced no measurable effect (diff_cnt=" << diff_cnt << ")\n";
+      return false;
+    }
+    if (!expect_diff && diff_cnt > 0) {
+      std::cerr << "[FAIL] " << name << " neutral mismatch (diff_cnt=" << diff_cnt << ")\n";
+      return false;
+    }
+    std::cout << "[PASS] " << name << ": non-black opaque output (min_a=" << min_a
+              << ", max_a=" << max_a << ", diff_px=" << diff_cnt << ")\n";
+    return true;
+  };
+
+  std::vector<uint8_t> px_a, px_b, px_c, px_d, px_e, px_back;
+  FilterSettings base{};
+  base.geometry_backend = GeometryBackend::GpuCompute;
+  base.lock_position = false;
+  base.fx_reshape_enabled = true;
+  base.beauty_enabled = true;
+  if (!render_case(base, true, true, true, px_a)) return false;
+
+  // Test A: Neutral -> matches source pixels
+  std::vector<uint8_t> src_ref(static_cast<size_t>(w) * h * 4);
+  {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->CopyResource(stg_tex.Get(), tex);
+    ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &m);
+    for (uint32_t y = 0; y < h; ++y) {
+      std::memcpy(src_ref.data() + y * w * 4, static_cast<const uint8_t*>(m.pData) + y * m.RowPitch, w * 4);
+    }
+    ctx->Unmap(stg_tex.Get(), 0);
+  }
+  if (!check_stats("Test A (Neutral)", px_a, src_ref, false)) return false;
+
+  // Test B: Reshaping only (Eye Size = +30%)
+  FilterSettings sb = base;
+  sb.beauty_enabled = false;
+  sb.fx_eye_size = 0.30f;
+  if (!render_case(sb, false, true, false, px_b) || !check_stats("Test B (Reshaping Eye +30%)", px_b, src_ref, true)) return false;
+
+  // Test C: Beauty color only (Skin Brightness = +30%)
+  FilterSettings sc = base;
+  sc.fx_reshape_enabled = false;
+  sc.beauty_skin_brightness = 0.30f;
+  if (!render_case(sc, false, false, true, px_c) || !check_stats("Test C (Beauty Brightness +30%)", px_c, src_ref, true)) return false;
+
+  // Test D: Beauty smoothing only (Skin Smoothing = 50%, Detail = 50%)
+  FilterSettings sd_set = base;
+  sd_set.fx_reshape_enabled = false;
+  sd_set.beauty_skin_smoothing = 0.50f;
+  sd_set.beauty_detail_preservation = 0.50f;
+  if (!render_case(sd_set, false, false, true, px_d) || !check_stats("Test D (Beauty Smoothing 50%)", px_d, src_ref, true)) return false;
+
+  // Test E: Combined (Eye +30%, Skin Smoothing 50%, Position Lock)
+  FilterSettings se = base;
+  se.lock_position = true;
+  se.fx_eye_size = 0.30f;
+  se.beauty_skin_smoothing = 0.50f;
+  if (!render_case(se, false, true, true, px_e) ||
+      !check_stats("Test E (Combined + Pos Lock)", px_e, src_ref, true, true)) return false;
+
+  // Transition back to Neutral
+  if (!render_case(base, false, true, true, px_back) || !check_stats("Transition Active->Neutral", px_back, src_ref, false)) return false;
+
+  return true;
+}
+
 int main() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
@@ -1533,13 +2114,17 @@ int main() {
   const bool ok_fx45 = run_fx4_fx5_gpu_benchmark(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
   const bool ok_bench = run_all_sample_images_geometry_benchmark(device.Get(), loader);
   const bool ok_blank = run_blank_frame_failure_test(device.Get(), loader);
+  const bool ok_gpu4_parity = run_gpu_compute_parity_and_fallback_tests(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
+  const bool ok_gpu4_active = run_active_effect_gpu_compute_rendering_tests(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
+  const bool ok_gpu4_bench = run_gpu0_to_gpu4_benchmarks(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
 
   tex.Reset();
   ctx.Reset();
   device.Reset();
   CoUninitialize();
 
-  if (!ok_srgb || !ok_typeless || !ok68 || !ok126 || !ok_switch || !ok_fx || !ok_fx45 || !ok_bench || !ok_blank) {
+  if (!ok_srgb || !ok_typeless || !ok68 || !ok126 || !ok_switch || !ok_fx || !ok_fx45 ||
+      !ok_bench || !ok_blank || !ok_gpu4_parity || !ok_gpu4_active || !ok_gpu4_bench) {
     return 1;
   }
   std::cout << "ALL GPU REGRESSION TESTS PASSED.\n";

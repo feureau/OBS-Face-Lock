@@ -449,6 +449,64 @@ BeautyQuality parse_beauty_quality(std::string_view str) {
   return BeautyQuality::Balanced;
 }
 
+const char* to_string(GeometryBackend v) {
+  switch (v) {
+    case GeometryBackend::GpuCompute: return "gpu_compute";
+    case GeometryBackend::CpuCompatibility: return "cpu";
+  }
+  return "gpu_compute";
+}
+
+const char* to_string(FacialMaskBackend v) {
+  switch (v) {
+    case FacialMaskBackend::GpuAtlas: return "gpu_atlas";
+    case FacialMaskBackend::AnalyticalGpu: return "analytical";
+  }
+  return "gpu_atlas";
+}
+
+const char* to_string(DeformationBackend v) {
+  switch (v) {
+    case DeformationBackend::Auto: return "auto";
+    case DeformationBackend::AnalyticalGpu: return "analytical";
+    case DeformationBackend::GpuDisplacementMap: return "displacement_map";
+  }
+  return "auto";
+}
+
+const char* to_string(BeautyFilterAlgorithm v) {
+  switch (v) {
+    case BeautyFilterAlgorithm::OriginalBilateral: return "original_bilateral";
+    case BeautyFilterAlgorithm::EnhancedBilateral: return "enhanced_bilateral";
+    case BeautyFilterAlgorithm::GuidedFilter: return "guided_filter";
+    case BeautyFilterAlgorithm::FastGuidedFilter: return "fast_guided_filter";
+  }
+  return "enhanced_bilateral";
+}
+
+GeometryBackend parse_geometry_backend(std::string_view str) {
+  if (str == "cpu" || str == "cpu_compatibility") return GeometryBackend::CpuCompatibility;
+  return GeometryBackend::GpuCompute;
+}
+
+FacialMaskBackend parse_facial_mask_backend(std::string_view str) {
+  if (str == "analytical" || str == "analytical_gpu") return FacialMaskBackend::AnalyticalGpu;
+  return FacialMaskBackend::GpuAtlas;
+}
+
+DeformationBackend parse_deformation_backend(std::string_view str) {
+  if (str == "analytical" || str == "analytical_gpu") return DeformationBackend::AnalyticalGpu;
+  if (str == "displacement_map" || str == "gpu_displacement_map") return DeformationBackend::GpuDisplacementMap;
+  return DeformationBackend::Auto;
+}
+
+BeautyFilterAlgorithm parse_beauty_filter_algorithm(std::string_view str) {
+  if (str == "original_bilateral") return BeautyFilterAlgorithm::OriginalBilateral;
+  if (str == "guided_filter") return BeautyFilterAlgorithm::GuidedFilter;
+  if (str == "fast_guided_filter") return BeautyFilterAlgorithm::FastGuidedFilter;
+  return BeautyFilterAlgorithm::EnhancedBilateral;
+}
+
 std::string_view normalize_legacy_setting_key(std::string_view key) {
   if (key == "lock_face_size") return "lock_scale";
   if (key == "stabilize_rotation") return "lock_rotation";

@@ -1,0 +1,218 @@
+uniform float4x4 ViewProj;
+uniform texture2d gpu_params;
+uniform float use_gpu_params;
+uniform float4 fx_disp_roi_px; // (roi_x, roi_y, roi_w, roi_h)
+
+uniform float4 fx_flags;       // (eyes_active, nose_active, face_width_active, mouth_active)
+uniform float4 fx_flags2;      // (chin_active, 0, 0, 0)
+uniform float4 fx_eye_r_cr;
+uniform float4 fx_eye_r_ax;
+uniform float4 fx_eye_r_st;
+uniform float4 fx_eye_l_cr;
+uniform float4 fx_eye_l_ax;
+uniform float4 fx_eye_l_st;
+uniform float4 fx_nose_cr;
+uniform float4 fx_nose_ax;
+uniform float4 fx_nose_v;
+uniform float4 fx_mouth_cr;
+uniform float4 fx_mouth_ax;
+uniform float4 fx_chin_cr;
+uniform float4 fx_chin_ax;
+uniform float4 fx_chin_sv;
+uniform float4 fx_c0_cr;
+uniform float4 fx_c0_du;
+uniform float4 fx_c1_cr;
+uniform float4 fx_c1_du;
+uniform float4 fx_c2_cr;
+uniform float4 fx_c2_du;
+uniform float4 fx_c3_cr;
+uniform float4 fx_c3_du;
+uniform float4 fx_contour_v;
+
+sampler_state point_clamp_sampler {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 LoadGpuParam(float idx)
+{
+	return gpu_params.Sample(point_clamp_sampler, float2((idx + 0.5) / 64.0, 0.5));
+}
+
+float2 ApplyEyeInverse(float2 p, float4 cr, float4 ax, float4 st)
+{
+	if (abs(ax.z) <= 0.001 && abs(ax.w) <= 0.001 && dot(st.xy, st.xy) <= 0.001 && abs(st.z) <= 0.001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float2 v = float2(-u.y, u.x);
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	float sx = lx * exp(-ax.z * w);
+	float sy = ly * exp(-ax.w * w);
+	if (abs(st.z) > 0.001) {
+		float ang = -st.z * w;
+		float c = cos(ang);
+		float s = sin(ang);
+		float rx = sx * c - sy * s;
+		float ry = sx * s + sy * c;
+		sx = rx;
+		sy = ry;
+	}
+	return cr.xy + u * sx + v * sy + st.xy * w;
+}
+
+float2 ApplyNoseInverse(float2 p, float4 cr, float4 ax, float2 v)
+{
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	return cr.xy + u * (lx * exp(-ax.z * w)) + v * (ly * exp(-ax.w * w));
+}
+
+float2 ApplyMouthInverse(float2 p, float4 cr, float4 ax)
+{
+	if (abs(ax.z) <= 0.001 && abs(ax.w) <= 0.001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float2 v = float2(-u.y, u.x);
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	return cr.xy + u * (lx * exp(-ax.z * w)) + v * (ly * exp(-ax.w * w));
+}
+
+float2 ApplyChinInverse(float2 p, float4 cr, float4 ax, float4 sv)
+{
+	if (abs(ax.z) <= 0.001 && dot(sv.xy, sv.xy) <= 0.001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = ax.xy;
+	float2 v = sv.zw;
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	float w = t * t;
+	float sx = lx * exp(-ax.z * w);
+	return cr.xy + u * sx + v * ly + sv.xy * w;
+}
+
+float2 ApplyContourInverse(float2 p, float4 cr, float4 du, float2 v)
+{
+	if (dot(du.xy, du.xy) <= 0.0001)
+		return p;
+	float2 d = p - cr.xy;
+	float2 u = du.zw;
+	float lx = dot(d, u);
+	float ly = dot(d, v);
+	float nx = lx / max(cr.z, 1.0);
+	float ny = ly / max(cr.w, 1.0);
+	float r2 = nx * nx + ny * ny;
+	if (r2 >= 1.0)
+		return p;
+	float t = 1.0 - r2;
+	return p + du.xy * (t * t);
+}
+
+float4 PSGenerateDisplacement(VertData v_in) : TARGET
+{
+	float4 roi   = (use_gpu_params > 0.5) ? LoadGpuParam(48.0) : fx_disp_roi_px;
+	if (roi.z < 1.0 || roi.w < 1.0) {
+		return float4(0.0, 0.0, 0.0, 1.0);
+	}
+	float4 flg   = (use_gpu_params > 0.5) ? LoadGpuParam(2.0)  : fx_flags;
+	float4 flg2  = (use_gpu_params > 0.5) ? LoadGpuParam(3.0)  : fx_flags2;
+
+	float2 p0 = roi.xy + v_in.uv * roi.zw;
+	float2 p = p0;
+
+	if (flg.z > 0.5) {
+		float2 cv = (use_gpu_params > 0.5) ? LoadGpuParam(26.0).xy : fx_contour_v.xy;
+		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(18.0) : fx_c0_cr,
+		                           (use_gpu_params > 0.5) ? LoadGpuParam(19.0) : fx_c0_du, cv);
+		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(20.0) : fx_c1_cr,
+		                           (use_gpu_params > 0.5) ? LoadGpuParam(21.0) : fx_c1_du, cv);
+		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(22.0) : fx_c2_cr,
+		                           (use_gpu_params > 0.5) ? LoadGpuParam(23.0) : fx_c2_du, cv);
+		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(24.0) : fx_c3_cr,
+		                           (use_gpu_params > 0.5) ? LoadGpuParam(25.0) : fx_c3_du, cv);
+	}
+	if (flg2.x > 0.5) {
+		p = ApplyChinInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(15.0) : fx_chin_cr,
+		                        (use_gpu_params > 0.5) ? LoadGpuParam(16.0) : fx_chin_ax,
+		                        (use_gpu_params > 0.5) ? LoadGpuParam(17.0) : fx_chin_sv);
+	}
+	if (flg.w > 0.5) {
+		p = ApplyMouthInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(13.0) : fx_mouth_cr,
+		                         (use_gpu_params > 0.5) ? LoadGpuParam(14.0) : fx_mouth_ax);
+	}
+	if (flg.y > 0.5) {
+		p = ApplyNoseInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(10.0) : fx_nose_cr,
+		                        (use_gpu_params > 0.5) ? LoadGpuParam(11.0) : fx_nose_ax,
+		                        (use_gpu_params > 0.5) ? LoadGpuParam(12.0).xy : fx_nose_v.xy);
+	}
+	if (flg.x > 0.5) {
+		p = ApplyEyeInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(4.0) : fx_eye_r_cr,
+		                       (use_gpu_params > 0.5) ? LoadGpuParam(5.0) : fx_eye_r_ax,
+		                       (use_gpu_params > 0.5) ? LoadGpuParam(6.0) : fx_eye_r_st);
+		p = ApplyEyeInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(7.0) : fx_eye_l_cr,
+		                       (use_gpu_params > 0.5) ? LoadGpuParam(8.0) : fx_eye_l_ax,
+		                       (use_gpu_params > 0.5) ? LoadGpuParam(9.0) : fx_eye_l_st);
+	}
+
+	float2 disp = p - p0;
+	float edge = smoothstep(0.0, 0.04, v_in.uv.x) * smoothstep(1.0, 0.96, v_in.uv.x) *
+	             smoothstep(0.0, 0.04, v_in.uv.y) * smoothstep(1.0, 0.96, v_in.uv.y);
+	disp *= edge;
+	return float4(disp.x, disp.y, 0.0, 1.0);
+}
+
+technique GenerateDisplacement
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGenerateDisplacement(v_in);
+	}
+}

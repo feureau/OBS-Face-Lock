@@ -74,6 +74,13 @@ struct FilterSettings {
   StabilizationGeometry stabilization_geometry = StabilizationGeometry::Rigid10;
   bool temporal_optimization = false;
 
+  // Processing Backends (GPU0 - GPU4)
+  GeometryBackend geometry_backend = GeometryBackend::GpuCompute;
+  bool geometry_auto_fallback = true;
+  FacialMaskBackend facial_mask_backend = FacialMaskBackend::GpuAtlas;
+  DeformationBackend deformation_backend = DeformationBackend::Auto;
+  BeautyFilterAlgorithm beauty_filter_algorithm = BeautyFilterAlgorithm::EnhancedBilateral;
+
   // Facial Reshaping (FX1 - FX4, all neutral/disabled by default)
   bool fx_reshape_enabled = false;
   ReshapingPreset fx_reshape_preset = ReshapingPreset::Neutral;
@@ -167,6 +174,10 @@ const char* to_string(StabilizationGeometry v);
 const char* to_string(ReshapingPreset v);
 const char* to_string(BeautyPreset v);
 const char* to_string(BeautyQuality v);
+const char* to_string(GeometryBackend v);
+const char* to_string(FacialMaskBackend v);
+const char* to_string(DeformationBackend v);
+const char* to_string(BeautyFilterAlgorithm v);
 
 EdgeHandling parse_edge_handling(std::string_view str);
 TrackingMode parse_tracking_mode(std::string_view str);
@@ -184,6 +195,10 @@ StabilizationGeometry parse_stabilization_geometry(std::string_view str);
 ReshapingPreset parse_reshaping_preset(std::string_view str);
 BeautyPreset parse_beauty_preset(std::string_view str);
 BeautyQuality parse_beauty_quality(std::string_view str);
+GeometryBackend parse_geometry_backend(std::string_view str);
+FacialMaskBackend parse_facial_mask_backend(std::string_view str);
+DeformationBackend parse_deformation_backend(std::string_view str);
+BeautyFilterAlgorithm parse_beauty_filter_algorithm(std::string_view str);
 
 // Maps legacy setting key names (e.g. "lock_face_size" -> "lock_scale")
 std::string_view normalize_legacy_setting_key(std::string_view key);

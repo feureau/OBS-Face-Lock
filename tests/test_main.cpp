@@ -1389,6 +1389,34 @@ void test_fx4_and_fx5_infrastructure_and_math() {
         "FX5: Open mouth activates teeth mask and under-eye masks");
 }
 
+void test_gpu_backend_settings_and_defaults() {
+  const FilterSettings def{};
+  check(def.geometry_backend == GeometryBackend::GpuCompute, "default geometry_backend == GpuCompute");
+  check(def.geometry_auto_fallback == true, "default geometry_auto_fallback == true");
+  check(def.facial_mask_backend == FacialMaskBackend::GpuAtlas, "default facial_mask_backend == GpuAtlas");
+  check(def.deformation_backend == DeformationBackend::Auto, "default deformation_backend == Auto");
+  check(def.beauty_filter_algorithm == BeautyFilterAlgorithm::EnhancedBilateral, "default beauty_filter_algorithm == EnhancedBilateral");
+
+  check(std::string(to_string(GeometryBackend::GpuCompute)) == "gpu_compute", "to_string GpuCompute");
+  check(std::string(to_string(GeometryBackend::CpuCompatibility)) == "cpu", "to_string CpuCompatibility");
+  check(parse_geometry_backend("gpu_compute") == GeometryBackend::GpuCompute, "parse gpu_compute");
+  check(parse_geometry_backend("cpu") == GeometryBackend::CpuCompatibility, "parse cpu");
+  check(parse_geometry_backend("") == GeometryBackend::GpuCompute, "parse empty geometry_backend defaults to gpu_compute");
+
+  check(parse_facial_mask_backend(to_string(FacialMaskBackend::GpuAtlas)) == FacialMaskBackend::GpuAtlas, "roundtrip GpuAtlas");
+  check(parse_facial_mask_backend(to_string(FacialMaskBackend::AnalyticalGpu)) == FacialMaskBackend::AnalyticalGpu, "roundtrip AnalyticalGpu");
+  check(parse_facial_mask_backend("") == FacialMaskBackend::GpuAtlas, "parse empty mask backend defaults to GpuAtlas");
+
+  check(parse_deformation_backend(to_string(DeformationBackend::Auto)) == DeformationBackend::Auto, "roundtrip DeformationBackend::Auto");
+  check(parse_deformation_backend(to_string(DeformationBackend::AnalyticalGpu)) == DeformationBackend::AnalyticalGpu, "roundtrip DeformationBackend::AnalyticalGpu");
+  check(parse_deformation_backend(to_string(DeformationBackend::GpuDisplacementMap)) == DeformationBackend::GpuDisplacementMap, "roundtrip DeformationBackend::GpuDisplacementMap");
+
+  check(parse_beauty_filter_algorithm(to_string(BeautyFilterAlgorithm::OriginalBilateral)) == BeautyFilterAlgorithm::OriginalBilateral, "roundtrip OriginalBilateral");
+  check(parse_beauty_filter_algorithm(to_string(BeautyFilterAlgorithm::EnhancedBilateral)) == BeautyFilterAlgorithm::EnhancedBilateral, "roundtrip EnhancedBilateral");
+  check(parse_beauty_filter_algorithm(to_string(BeautyFilterAlgorithm::GuidedFilter)) == BeautyFilterAlgorithm::GuidedFilter, "roundtrip GuidedFilter");
+  check(parse_beauty_filter_algorithm(to_string(BeautyFilterAlgorithm::FastGuidedFilter)) == BeautyFilterAlgorithm::FastGuidedFilter, "roundtrip FastGuidedFilter");
+}
+
 } // namespace
 
 int main() {
@@ -1407,6 +1435,7 @@ int main() {
   test_stabilization_geometry_modes_and_benchmarks();
   test_fx0_to_fx3_infrastructure_and_math();
   test_fx4_and_fx5_infrastructure_and_math();
+  test_gpu_backend_settings_and_defaults();
 
   if (g_failures > 0) {
     std::cerr << "FAILED: " << g_failures << " check(s) failed.\n";

@@ -1,11 +1,24 @@
 uniform float4x4 ViewProj;
 uniform texture2d image;
+uniform texture2d beauty_mask_atlas;
+uniform texture2d guide_image;
+uniform texture2d guide_a_image;
+uniform texture2d guide_b_image;
+uniform texture2d gpu_params;
+uniform float use_gpu_params;
 
-uniform float4 roi_uv_rect; // (u0, v0, du, dv) in [0..1] source UV space
-uniform float4 filter_params; // (step_u, step_v, range_sigma_inv_sq, 0)
+uniform float4 roi_uv_rect;   // (u0, v0, du, dv) in [0..1] source UV space
+uniform float4 filter_params; // (step_u, step_v, range_sigma_inv_sq_or_eps, use_mask_atlas)
+uniform float4 src_size_inv;  // (1/src_w, 1/src_h, 0, 0)
 
 sampler_state linear_clamp_sampler {
 	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state point_clamp_sampler {
+	Filter   = Point;
 	AddressU = Clamp;
 	AddressV = Clamp;
 };
@@ -23,15 +36,26 @@ VertData VSDefault(VertData v_in)
 	return vert_out;
 }
 
+float4 GetRoiUvRect()
+{
+	if (use_gpu_params > 0.5) {
+		float4 b_roi_px = gpu_params.Sample(point_clamp_sampler, float2((28.0 + 0.5) / 64.0, 0.5));
+		return float4(b_roi_px.xy * src_size_inv.xy, b_roi_px.zw * src_size_inv.xy);
+	}
+	return roi_uv_rect;
+}
+
+// Original 8-tap joint bilateral (preserved for regression baseline)
 float4 PSBilateralROI(VertData v_in) : TARGET
 {
-	float2 center_uv = roi_uv_rect.xy + v_in.uv * roi_uv_rect.zw;
+	float4 ruv = GetRoiUvRect();
+	float2 center_uv = ruv.xy + v_in.uv * ruv.zw;
 	float4 c0 = image.Sample(linear_clamp_sampler, center_uv);
 	float3 sum_rgb = c0.rgb;
 	float sum_w = 1.0;
 
-	float su = filter_params.x;
-	float sv = filter_params.y;
+	float su = filter_params.x * ruv.z;
+	float sv = filter_params.y * ruv.w;
 	float sigma_inv_sq = filter_params.z;
 
 	float2 offsets[8] = {
@@ -46,7 +70,7 @@ float4 PSBilateralROI(VertData v_in) : TARGET
 	};
 
 	for (int i = 0; i < 8; ++i) {
-		float2 suv = clamp(center_uv + offsets[i], roi_uv_rect.xy, roi_uv_rect.xy + roi_uv_rect.zw);
+		float2 suv = clamp(center_uv + offsets[i], ruv.xy, ruv.xy + ruv.zw);
 		float4 cs = image.Sample(linear_clamp_sampler, suv);
 		float3 dc = cs.rgb - c0.rgb;
 		float range_w = exp(-dot(dc, dc) * sigma_inv_sq);
@@ -58,11 +82,219 @@ float4 PSBilateralROI(VertData v_in) : TARGET
 	return float4(sum_rgb / max(sum_w, 0.0001), c0.a);
 }
 
+// Separable 13-tap mask-aware enhanced bilateral (H pass: samples source via roi_uv_rect; V pass: roi_uv_rect = 0,0,1,1)
+float4 PSEnhancedBilateralPass(VertData v_in, float2 dir)
+{
+	float4 ruv = GetRoiUvRect();
+	float2 center_uv = ruv.xy + v_in.uv * ruv.zw;
+	float4 c0 = image.Sample(linear_clamp_sampler, center_uv);
+	float mask_c = (filter_params.w > 0.5) ? beauty_mask_atlas.Sample(linear_clamp_sampler, v_in.uv).r : 1.0;
+
+	float3 sum_rgb = c0.rgb * 0.197;
+	float sum_w = 0.197;
+	float2 step_roi = float2(filter_params.x * dir.x, filter_params.y * dir.y);
+	float sigma_inv_sq = filter_params.z;
+
+	float sw[6] = { 0.176, 0.121, 0.065, 0.027, 0.009, 0.002 };
+
+	for (int k = 1; k <= 6; ++k) {
+		float fk = float(k);
+		float2 uv_pos = v_in.uv + step_roi * fk;
+		float2 uv_neg = v_in.uv - step_roi * fk;
+
+		float2 suv_p = clamp(ruv.xy + uv_pos * ruv.zw, ruv.xy, ruv.xy + ruv.zw);
+		float4 cp = image.Sample(linear_clamp_sampler, suv_p);
+		float mp = (filter_params.w > 0.5) ? beauty_mask_atlas.Sample(linear_clamp_sampler, clamp(uv_pos, 0.0, 1.0)).r : 1.0;
+		float mw_p = (mask_c > 0.05) ? lerp(0.15, 1.0, mp) : 1.0;
+		float3 dcp = cp.rgb - c0.rgb;
+		float wp = sw[k - 1] * exp(-dot(dcp, dcp) * sigma_inv_sq) * cp.a * mw_p;
+		sum_rgb += cp.rgb * wp;
+		sum_w += wp;
+
+		float2 suv_n = clamp(ruv.xy + uv_neg * ruv.zw, ruv.xy, ruv.xy + ruv.zw);
+		float4 cn = image.Sample(linear_clamp_sampler, suv_n);
+		float mn = (filter_params.w > 0.5) ? beauty_mask_atlas.Sample(linear_clamp_sampler, clamp(uv_neg, 0.0, 1.0)).r : 1.0;
+		float mw_n = (mask_c > 0.05) ? lerp(0.15, 1.0, mn) : 1.0;
+		float3 dcn = cn.rgb - c0.rgb;
+		float wn = sw[k - 1] * exp(-dot(dcn, dcn) * sigma_inv_sq) * cn.a * mw_n;
+		sum_rgb += cn.rgb * wn;
+		sum_w += wn;
+	}
+
+	return float4(sum_rgb / max(sum_w, 0.0001), c0.a);
+}
+
+float4 PSEnhancedBilateralH(VertData v_in) : TARGET
+{
+	return PSEnhancedBilateralPass(v_in, float2(1.0, 0.0));
+}
+
+float4 PSEnhancedBilateralV(VertData v_in) : TARGET
+{
+	return PSEnhancedBilateralPass(v_in, float2(0.0, 1.0));
+}
+
+// Guided Filter helpers
+float4 PSGuidedSampleP(VertData v_in) : TARGET
+{
+	float4 ruv = GetRoiUvRect();
+	float2 suv = clamp(ruv.xy + v_in.uv * ruv.zw, ruv.xy, ruv.xy + ruv.zw);
+	float3 rgb = image.Sample(linear_clamp_sampler, suv).rgb;
+	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+	return float4(rgb, luma);
+}
+
+float4 PSGuidedSampleIP(VertData v_in) : TARGET
+{
+	float4 ruv = GetRoiUvRect();
+	float2 suv = clamp(ruv.xy + v_in.uv * ruv.zw, ruv.xy, ruv.xy + ruv.zw);
+	float3 rgb = image.Sample(linear_clamp_sampler, suv).rgb;
+	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+	return float4(rgb * luma, luma * luma);
+}
+
+float4 PSGuidedBoxPass(VertData v_in, float2 dir)
+{
+	float2 step_uv = float2(filter_params.x * dir.x, filter_params.y * dir.y);
+	float4 sum = image.Sample(linear_clamp_sampler, v_in.uv);
+	for (int k = 1; k <= 4; ++k) {
+		float fk = float(k);
+		sum += image.Sample(linear_clamp_sampler, clamp(v_in.uv + step_uv * fk, 0.0, 1.0));
+		sum += image.Sample(linear_clamp_sampler, clamp(v_in.uv - step_uv * fk, 0.0, 1.0));
+	}
+	return sum / 9.0;
+}
+
+float4 PSGuidedBoxH(VertData v_in) : TARGET
+{
+	return PSGuidedBoxPass(v_in, float2(1.0, 0.0));
+}
+
+float4 PSGuidedBoxV(VertData v_in) : TARGET
+{
+	return PSGuidedBoxPass(v_in, float2(0.0, 1.0));
+}
+
+// image = mean_p_I (r, g, b, mean_I), guide_image = corr_Ip_II (rI, gI, bI, corr_II)
+float4 PSGuidedCoeffA(VertData v_in) : TARGET
+{
+	float4 mean_p = image.Sample(linear_clamp_sampler, v_in.uv);
+	float4 corr_ip = guide_image.Sample(linear_clamp_sampler, v_in.uv);
+	float eps = max(filter_params.z, 1e-5);
+	float var_i = max(corr_ip.w - mean_p.w * mean_p.w, 0.0);
+	float3 cov_ip = corr_ip.rgb - mean_p.rgb * mean_p.w;
+	float3 a = clamp(cov_ip / (var_i + eps), 0.0, 2.0);
+	return float4(a, 1.0);
+}
+
+// image = mean_p_I, guide_image = coeff_a
+float4 PSGuidedCoeffB(VertData v_in) : TARGET
+{
+	float4 mean_p = image.Sample(linear_clamp_sampler, v_in.uv);
+	float3 a = guide_image.Sample(linear_clamp_sampler, v_in.uv).rgb;
+	float3 b = mean_p.rgb - a * mean_p.w;
+	return float4(b, 1.0);
+}
+
+// image = source texture (sampled at roi_uv_rect), guide_a_image = mean_a, guide_b_image = mean_b
+float4 PSGuidedApply(VertData v_in) : TARGET
+{
+	float4 ruv = GetRoiUvRect();
+	float2 suv = clamp(ruv.xy + v_in.uv * ruv.zw, ruv.xy, ruv.xy + ruv.zw);
+	float4 orig = image.Sample(linear_clamp_sampler, suv);
+	float luma = dot(orig.rgb, float3(0.2126, 0.7152, 0.0722));
+	float3 mean_a = guide_a_image.Sample(linear_clamp_sampler, v_in.uv).rgb;
+	float3 mean_b = guide_b_image.Sample(linear_clamp_sampler, v_in.uv).rgb;
+	float3 q = max(mean_a * luma + mean_b, 0.0);
+	return float4(q, orig.a);
+}
+
 technique BilateralROI
 {
 	pass
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSBilateralROI(v_in);
+	}
+}
+
+technique EnhancedBilateralH
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSEnhancedBilateralH(v_in);
+	}
+}
+
+technique EnhancedBilateralV
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSEnhancedBilateralV(v_in);
+	}
+}
+
+technique GuidedSampleP
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedSampleP(v_in);
+	}
+}
+
+technique GuidedSampleIP
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedSampleIP(v_in);
+	}
+}
+
+technique GuidedBoxH
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedBoxH(v_in);
+	}
+}
+
+technique GuidedBoxV
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedBoxV(v_in);
+	}
+}
+
+technique GuidedCoeffA
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedCoeffA(v_in);
+	}
+}
+
+technique GuidedCoeffB
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedCoeffB(v_in);
+	}
+}
+
+technique GuidedApply
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGuidedApply(v_in);
 	}
 }

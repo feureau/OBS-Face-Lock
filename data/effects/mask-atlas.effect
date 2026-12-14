@@ -1,0 +1,164 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d gpu_params;
+uniform float use_gpu_params;
+uniform float4 step_uv; // (1/w, 1/h, 0, 0)
+
+uniform float4 b_roi_px;
+uniform float4 b_face_cr;
+uniform float4 b_face_uv;
+uniform float4 b_ex_reye_cr;
+uniform float4 b_ex_reye_ax;
+uniform float4 b_ex_leye_cr;
+uniform float4 b_ex_leye_ax;
+uniform float4 b_ex_rbrow_cr;
+uniform float4 b_ex_lbrow_cr;
+uniform float4 b_ex_mouth_cr;
+uniform float4 b_ex_nostr_cr;
+uniform float4 b_ue_r_cr;
+uniform float4 b_ue_l_cr;
+uniform float4 b_eb_r_cr;
+uniform float4 b_eb_l_cr;
+uniform float4 b_teeth_cr;
+uniform float4 b_teeth_st;
+
+sampler_state linear_clamp_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+sampler_state point_clamp_sampler {
+	Filter   = Point;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float4 LoadGpuParam(float idx)
+{
+	return gpu_params.Sample(point_clamp_sampler, float2((idx + 0.5) / 64.0, 0.5));
+}
+
+float EllipseMask(float2 p, float4 cr, float2 u, float2 v, float feather_start)
+{
+	float2 d = p - cr.xy;
+	float nx = dot(d, u) / max(cr.z, 1.0);
+	float ny = dot(d, v) / max(cr.w, 1.0);
+	float r = sqrt(nx * nx + ny * ny);
+	return 1.0 - smoothstep(feather_start, 1.0, r);
+}
+
+float4 PSMaskAtlasGenerate(VertData v_in) : TARGET
+{
+	float4 roi_px      = (use_gpu_params > 0.5) ? LoadGpuParam(28.0) : b_roi_px;
+	float4 face_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(29.0) : b_face_cr;
+	float4 face_uv     = (use_gpu_params > 0.5) ? LoadGpuParam(30.0) : b_face_uv;
+	float4 ex_reye_cr  = (use_gpu_params > 0.5) ? LoadGpuParam(34.0) : b_ex_reye_cr;
+	float4 ex_reye_ax  = (use_gpu_params > 0.5) ? LoadGpuParam(35.0) : b_ex_reye_ax;
+	float4 ex_leye_cr  = (use_gpu_params > 0.5) ? LoadGpuParam(36.0) : b_ex_leye_cr;
+	float4 ex_leye_ax  = (use_gpu_params > 0.5) ? LoadGpuParam(37.0) : b_ex_leye_ax;
+	float4 ex_rbrow_cr = (use_gpu_params > 0.5) ? LoadGpuParam(38.0) : b_ex_rbrow_cr;
+	float4 ex_lbrow_cr = (use_gpu_params > 0.5) ? LoadGpuParam(39.0) : b_ex_lbrow_cr;
+	float4 ex_mouth_cr = (use_gpu_params > 0.5) ? LoadGpuParam(40.0) : b_ex_mouth_cr;
+	float4 ex_nostr_cr = (use_gpu_params > 0.5) ? LoadGpuParam(41.0) : b_ex_nostr_cr;
+	float4 ue_r_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(42.0) : b_ue_r_cr;
+	float4 ue_l_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(43.0) : b_ue_l_cr;
+	float4 eb_r_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(44.0) : b_eb_r_cr;
+	float4 eb_l_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(45.0) : b_eb_l_cr;
+	float4 teeth_cr    = (use_gpu_params > 0.5) ? LoadGpuParam(46.0) : b_teeth_cr;
+	float4 teeth_st    = (use_gpu_params > 0.5) ? LoadGpuParam(47.0) : b_teeth_st;
+
+	float2 p = roi_px.xy + v_in.uv * roi_px.zw;
+	float2 fu = face_uv.xy;
+	float2 fv = face_uv.zw;
+	float2 re_u = ex_reye_ax.xy;
+	float2 re_v = float2(-re_u.y, re_u.x);
+	float2 le_u = ex_leye_ax.xy;
+	float2 le_v = float2(-le_u.y, le_u.x);
+
+	float outer = EllipseMask(p, face_cr, fu, fv, 0.55);
+	float ex_reye = EllipseMask(p, ex_reye_cr, re_u, re_v, 0.45) * ex_reye_ax.z;
+	float ex_leye = EllipseMask(p, ex_leye_cr, le_u, le_v, 0.45) * ex_leye_ax.z;
+	float ex_rbrow = EllipseMask(p, ex_rbrow_cr, fu, fv, 0.45);
+	float ex_lbrow = EllipseMask(p, ex_lbrow_cr, fu, fv, 0.45);
+	float ex_mouth = EllipseMask(p, ex_mouth_cr, fu, fv, 0.50);
+	float ex_nostr = EllipseMask(p, ex_nostr_cr, fu, fv, 0.40) * 0.90;
+
+	float prot = (1.0 - ex_reye) * (1.0 - ex_leye) * (1.0 - ex_rbrow) *
+	             (1.0 - ex_lbrow) * (1.0 - ex_mouth) * (1.0 - ex_nostr);
+	float skin_m = saturate(outer * prot);
+
+	float ue_r = EllipseMask(p, ue_r_cr, re_u, re_v, 0.25);
+	float ue_l = EllipseMask(p, ue_l_cr, le_u, le_v, 0.25);
+	float ue_m = saturate(max(ue_r, ue_l) * (1.0 - ex_reye) * (1.0 - ex_leye));
+
+	float eb_r = EllipseMask(p, eb_r_cr, re_u, re_v, 0.35);
+	float eb_l = EllipseMask(p, eb_l_cr, le_u, le_v, 0.35);
+	float eb_m = saturate(max(eb_r, eb_l));
+
+	float teeth_m = saturate(EllipseMask(p, teeth_cr, fu, fv, 0.30) * teeth_st.x);
+
+	return float4(skin_m, ue_m, eb_m, teeth_m);
+}
+
+float4 PSMaskAtlasFeatherH(VertData v_in) : TARGET
+{
+	float dx = step_uv.x;
+	float4 sum = image.Sample(linear_clamp_sampler, v_in.uv + float2(-2.0 * dx, 0.0)) * 0.06
+	           + image.Sample(linear_clamp_sampler, v_in.uv + float2(-1.0 * dx, 0.0)) * 0.24
+	           + image.Sample(linear_clamp_sampler, v_in.uv) * 0.40
+	           + image.Sample(linear_clamp_sampler, v_in.uv + float2( 1.0 * dx, 0.0)) * 0.24
+	           + image.Sample(linear_clamp_sampler, v_in.uv + float2( 2.0 * dx, 0.0)) * 0.06;
+	return saturate(sum);
+}
+
+float4 PSMaskAtlasFeatherV(VertData v_in) : TARGET
+{
+	float dy = step_uv.y;
+	float4 sum = image.Sample(linear_clamp_sampler, v_in.uv + float2(0.0, -2.0 * dy)) * 0.06
+	           + image.Sample(linear_clamp_sampler, v_in.uv + float2(0.0, -1.0 * dy)) * 0.24
+	           + image.Sample(linear_clamp_sampler, v_in.uv) * 0.40
+	           + image.Sample(linear_clamp_sampler, v_in.uv + float2(0.0,  1.0 * dy)) * 0.24
+	           + image.Sample(linear_clamp_sampler, v_in.uv + float2(0.0,  2.0 * dy)) * 0.06;
+	return saturate(sum);
+}
+
+technique MaskAtlasGenerate
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMaskAtlasGenerate(v_in);
+	}
+}
+
+technique MaskAtlasFeatherH
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMaskAtlasFeatherH(v_in);
+	}
+}
+
+technique MaskAtlasFeatherV
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMaskAtlasFeatherV(v_in);
+	}
+}
