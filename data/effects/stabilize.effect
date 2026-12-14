@@ -5,7 +5,6 @@ uniform texture2d beauty_coarse_image;
 uniform texture2d beauty_mask_atlas;
 uniform texture2d fx_disp_map;
 uniform texture2d gpu_params;
-uniform float use_gpu_params;
 uniform float use_disp_map;
 uniform float use_mask_atlas;
 uniform float use_beauty_smoothing;
@@ -19,7 +18,7 @@ uniform float2 inv_offset;
 uniform float border_alpha;
 uniform float multiplier;
 
-// Facial Reshaping (FX1 - FX4) uniforms
+// Facial Reshaping (FX1 - FX4) CPU uniforms
 uniform float4 fx_flags;       // (eyes_active, nose_active, face_width_active, mouth_active)
 uniform float4 fx_flags2;      // (chin_active, 0, 0, 0)
 uniform float4 fx_eye_r_cr;    // (center.x, center.y, rx, ry)
@@ -34,8 +33,8 @@ uniform float4 fx_nose_v;
 uniform float4 fx_mouth_cr;
 uniform float4 fx_mouth_ax;
 uniform float4 fx_chin_cr;
-uniform float4 fx_chin_ax;     // (u.x, u.y, log_gain_x, 0)
-uniform float4 fx_chin_sv;     // (inv_shift.x, inv_shift.y, v.x, v.y)
+uniform float4 fx_chin_ax;
+uniform float4 fx_chin_sv;
 uniform float4 fx_c0_cr;
 uniform float4 fx_c0_du;
 uniform float4 fx_c1_cr;
@@ -46,28 +45,28 @@ uniform float4 fx_c3_cr;
 uniform float4 fx_c3_du;
 uniform float4 fx_contour_v;
 
-// Beauty & Retouching (FX5) uniforms
-uniform float4 b_flags;        // (smoothing_active, color_active, retouch_active, 0)
+// Beauty & Retouching (FX5) CPU uniforms
+uniform float4 b_flags;        // (smoothing_active, color_active, retouch_active, use_mask_atlas)
 uniform float4 b_roi_px;       // (roi_x, roi_y, roi_w, roi_h)
 uniform float4 b_face_cr;      // (center.x, center.y, rx, ry)
 uniform float4 b_face_uv;      // (u.x, u.y, v.x, v.y)
 uniform float4 b_tex_p;        // (skin_smoothing, detail_pres, blemish_soft, tone_evenness)
 uniform float4 b_col_p;        // (brightness, warmth, saturation, shine_reduction)
 uniform float4 b_ret_p;        // (under_eye, eye_bright, teeth_white, 0)
-uniform float4 b_ex_reye_cr;   // (cx, cy, rx, ry)
-uniform float4 b_ex_reye_ax;   // (ux, uy, strength, 0)
+uniform float4 b_ex_reye_cr;
+uniform float4 b_ex_reye_ax;
 uniform float4 b_ex_leye_cr;
 uniform float4 b_ex_leye_ax;
 uniform float4 b_ex_rbrow_cr;
 uniform float4 b_ex_lbrow_cr;
 uniform float4 b_ex_mouth_cr;
 uniform float4 b_ex_nostr_cr;
-uniform float4 b_ue_r_cr;      // Right under-eye
-uniform float4 b_ue_l_cr;      // Left under-eye
-uniform float4 b_eb_r_cr;      // Right eye brighten
-uniform float4 b_eb_l_cr;      // Left eye brighten
-uniform float4 b_teeth_cr;     // (cx, cy, rx, ry)
-uniform float4 b_teeth_st;     // (strength, 0, 0, 0)
+uniform float4 b_ue_r_cr;
+uniform float4 b_ue_l_cr;
+uniform float4 b_eb_r_cr;
+uniform float4 b_eb_l_cr;
+uniform float4 b_teeth_cr;
+uniform float4 b_teeth_st;
 
 sampler_state linear_clamp_sampler {
 	Filter   = Linear;
@@ -81,29 +80,6 @@ sampler_state point_clamp_sampler {
 	AddressV = Clamp;
 };
 
-float4 LoadGpuParam(float idx)
-{
-	return gpu_params.Sample(point_clamp_sampler, float2((idx + 0.5) / 64.0, 0.5));
-}
-
-void GetInvTransform(out float2 r0, out float2 r1, out float2 off)
-{
-	if (use_gpu_params > 0.5) {
-		float4 t0 = LoadGpuParam(0.0);
-		float4 t1 = LoadGpuParam(1.0);
-		float det = t0.x * t0.w - t0.y * t0.z;
-		if (t1.z > 0.5 && abs(det) > 1e-6) {
-			r0 = t0.xy;
-			r1 = t0.zw;
-			off = t1.xy;
-			return;
-		}
-	}
-	r0 = inv_row0;
-	r1 = inv_row1;
-	off = inv_offset;
-}
-
 struct VertData {
 	float4 pos : POSITION;
 	float2 uv  : TEXCOORD0;
@@ -115,6 +91,28 @@ VertData VSDefault(VertData v_in)
 	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
 	vert_out.uv  = v_in.uv;
 	return vert_out;
+}
+
+float4 LoadGpuParam(float idx)
+{
+	return gpu_params.Sample(point_clamp_sampler, float2((idx + 0.5) / 64.0, 0.5));
+}
+
+void GetInvTransformGpu(out float2 r0, out float2 r1, out float2 off)
+{
+	float4 t0 = LoadGpuParam(0.0);
+	float4 t1 = LoadGpuParam(1.0);
+	float det = t0.x * t0.w - t0.y * t0.z;
+	if (t1.z > 0.5 && abs(det) > 1e-6) {
+		r0 = t0.xy;
+		r1 = t0.zw;
+		off = t1.xy;
+		return;
+	}
+	float2 s = source_size / max(output_size, float2(1.0, 1.0));
+	r0 = float2(s.x, 0.0);
+	r1 = float2(0.0, s.y);
+	off = float2(0.0, 0.0);
 }
 
 float2 ApplyEyeInverse(float2 p, float4 cr, float4 ax, float4 st)
@@ -219,52 +217,57 @@ float2 ApplyContourInverse(float2 p, float4 cr, float4 du, float2 v)
 	return p + du.xy * (t * t);
 }
 
-float2 ApplyAllReshaping(float2 src_px)
+float2 ApplyDispMap(float2 src_px, float4 droi)
 {
-	if (use_disp_map > 0.5) {
-		float4 droi = (use_gpu_params > 0.5) ? LoadGpuParam(48.0) : fx_disp_roi_px;
-		float2 duv = (src_px - droi.xy) / max(droi.zw, float2(1.0, 1.0));
-		if (duv.x >= 0.0 && duv.x <= 1.0 && duv.y >= 0.0 && duv.y <= 1.0) {
-			float2 disp = fx_disp_map.Sample(linear_clamp_sampler, duv).rg;
-			return src_px + disp;
-		}
-		return src_px;
+	float2 duv = (src_px - droi.xy) / max(droi.zw, float2(1.0, 1.0));
+	if (duv.x >= 0.0 && duv.x <= 1.0 && duv.y >= 0.0 && duv.y <= 1.0) {
+		return src_px + fx_disp_map.Sample(linear_clamp_sampler, duv).rg;
 	}
+	return src_px;
+}
 
-	float4 flg  = (use_gpu_params > 0.5) ? LoadGpuParam(2.0) : fx_flags;
-	float4 flg2 = (use_gpu_params > 0.5) ? LoadGpuParam(3.0) : fx_flags2;
+float2 ApplyAllReshapingCpu(float2 src_px)
+{
+	if (use_disp_map > 0.5)
+		return ApplyDispMap(src_px, fx_disp_roi_px);
+
+	if (fx_flags.z > 0.5) {
+		float2 cv = fx_contour_v.xy;
+		src_px = ApplyContourInverse(src_px, fx_c0_cr, fx_c0_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c1_cr, fx_c1_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c2_cr, fx_c2_du, cv);
+		src_px = ApplyContourInverse(src_px, fx_c3_cr, fx_c3_du, cv);
+	}
+	if (fx_flags2.x > 0.5) src_px = ApplyChinInverse(src_px, fx_chin_cr, fx_chin_ax, fx_chin_sv);
+	if (fx_flags.w > 0.5)  src_px = ApplyMouthInverse(src_px, fx_mouth_cr, fx_mouth_ax);
+	if (fx_flags.y > 0.5)  src_px = ApplyNoseInverse(src_px, fx_nose_cr, fx_nose_ax, fx_nose_v.xy);
+	if (fx_flags.x > 0.5) {
+		src_px = ApplyEyeInverse(src_px, fx_eye_r_cr, fx_eye_r_ax, fx_eye_r_st);
+		src_px = ApplyEyeInverse(src_px, fx_eye_l_cr, fx_eye_l_ax, fx_eye_l_st);
+	}
+	return src_px;
+}
+
+float2 ApplyAllReshapingGpu(float2 src_px)
+{
+	if (use_disp_map > 0.5)
+		return ApplyDispMap(src_px, LoadGpuParam(48.0));
+
+	float4 flg  = LoadGpuParam(2.0);
+	float4 flg2 = LoadGpuParam(3.0);
 	if (flg.z > 0.5) {
-		float2 cv = (use_gpu_params > 0.5) ? LoadGpuParam(26.0).xy : fx_contour_v.xy;
-		src_px = ApplyContourInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(18.0) : fx_c0_cr,
-		                             (use_gpu_params > 0.5) ? LoadGpuParam(19.0) : fx_c0_du, cv);
-		src_px = ApplyContourInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(20.0) : fx_c1_cr,
-		                             (use_gpu_params > 0.5) ? LoadGpuParam(21.0) : fx_c1_du, cv);
-		src_px = ApplyContourInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(22.0) : fx_c2_cr,
-		                             (use_gpu_params > 0.5) ? LoadGpuParam(23.0) : fx_c2_du, cv);
-		src_px = ApplyContourInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(24.0) : fx_c3_cr,
-		                             (use_gpu_params > 0.5) ? LoadGpuParam(25.0) : fx_c3_du, cv);
+		float2 cv = LoadGpuParam(26.0).xy;
+		src_px = ApplyContourInverse(src_px, LoadGpuParam(18.0), LoadGpuParam(19.0), cv);
+		src_px = ApplyContourInverse(src_px, LoadGpuParam(20.0), LoadGpuParam(21.0), cv);
+		src_px = ApplyContourInverse(src_px, LoadGpuParam(22.0), LoadGpuParam(23.0), cv);
+		src_px = ApplyContourInverse(src_px, LoadGpuParam(24.0), LoadGpuParam(25.0), cv);
 	}
-	if (flg2.x > 0.5) {
-		src_px = ApplyChinInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(15.0) : fx_chin_cr,
-		                          (use_gpu_params > 0.5) ? LoadGpuParam(16.0) : fx_chin_ax,
-		                          (use_gpu_params > 0.5) ? LoadGpuParam(17.0) : fx_chin_sv);
-	}
-	if (flg.w > 0.5) {
-		src_px = ApplyMouthInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(13.0) : fx_mouth_cr,
-		                           (use_gpu_params > 0.5) ? LoadGpuParam(14.0) : fx_mouth_ax);
-	}
-	if (flg.y > 0.5) {
-		src_px = ApplyNoseInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(10.0) : fx_nose_cr,
-		                          (use_gpu_params > 0.5) ? LoadGpuParam(11.0) : fx_nose_ax,
-		                          (use_gpu_params > 0.5) ? LoadGpuParam(12.0).xy : fx_nose_v.xy);
-	}
+	if (flg2.x > 0.5) src_px = ApplyChinInverse(src_px, LoadGpuParam(15.0), LoadGpuParam(16.0), LoadGpuParam(17.0));
+	if (flg.w > 0.5)  src_px = ApplyMouthInverse(src_px, LoadGpuParam(13.0), LoadGpuParam(14.0));
+	if (flg.y > 0.5)  src_px = ApplyNoseInverse(src_px, LoadGpuParam(10.0), LoadGpuParam(11.0), LoadGpuParam(12.0).xy);
 	if (flg.x > 0.5) {
-		src_px = ApplyEyeInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(4.0) : fx_eye_r_cr,
-		                         (use_gpu_params > 0.5) ? LoadGpuParam(5.0) : fx_eye_r_ax,
-		                         (use_gpu_params > 0.5) ? LoadGpuParam(6.0) : fx_eye_r_st);
-		src_px = ApplyEyeInverse(src_px, (use_gpu_params > 0.5) ? LoadGpuParam(7.0) : fx_eye_l_cr,
-		                         (use_gpu_params > 0.5) ? LoadGpuParam(8.0) : fx_eye_l_ax,
-		                         (use_gpu_params > 0.5) ? LoadGpuParam(9.0) : fx_eye_l_st);
+		src_px = ApplyEyeInverse(src_px, LoadGpuParam(4.0), LoadGpuParam(5.0), LoadGpuParam(6.0));
+		src_px = ApplyEyeInverse(src_px, LoadGpuParam(7.0), LoadGpuParam(8.0), LoadGpuParam(9.0));
 	}
 	return src_px;
 }
@@ -278,24 +281,16 @@ float EllipseMask(float2 p, float4 cr, float2 u, float2 v, float feather_start)
 	return 1.0 - smoothstep(feather_start, 1.0, r);
 }
 
-float ComputeSkinMask(float2 p)
+float ComputeSkinMaskParams(
+	float2 p, float4 fcr, float4 fuv,
+	float4 re_cr, float4 re_ax, float4 le_cr, float4 le_ax,
+	float4 rb_cr, float4 lb_cr, float4 mo_cr, float4 no_cr)
 {
-	float4 fcr = (use_gpu_params > 0.5) ? LoadGpuParam(29.0) : b_face_cr;
-	float4 fuv = (use_gpu_params > 0.5) ? LoadGpuParam(30.0) : b_face_uv;
 	float2 fu = fuv.xy;
 	float2 fv = fuv.zw;
 	float outer = EllipseMask(p, fcr, fu, fv, 0.55);
 	if (outer <= 0.001)
 		return 0.0;
-
-	float4 re_cr = (use_gpu_params > 0.5) ? LoadGpuParam(34.0) : b_ex_reye_cr;
-	float4 re_ax = (use_gpu_params > 0.5) ? LoadGpuParam(35.0) : b_ex_reye_ax;
-	float4 le_cr = (use_gpu_params > 0.5) ? LoadGpuParam(36.0) : b_ex_leye_cr;
-	float4 le_ax = (use_gpu_params > 0.5) ? LoadGpuParam(37.0) : b_ex_leye_ax;
-	float4 rb_cr = (use_gpu_params > 0.5) ? LoadGpuParam(38.0) : b_ex_rbrow_cr;
-	float4 lb_cr = (use_gpu_params > 0.5) ? LoadGpuParam(39.0) : b_ex_lbrow_cr;
-	float4 mo_cr = (use_gpu_params > 0.5) ? LoadGpuParam(40.0) : b_ex_mouth_cr;
-	float4 no_cr = (use_gpu_params > 0.5) ? LoadGpuParam(41.0) : b_ex_nostr_cr;
 
 	float ex_reye = EllipseMask(p, re_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.45) * re_ax.z;
 	float ex_leye = EllipseMask(p, le_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.45) * le_ax.z;
@@ -309,70 +304,14 @@ float ComputeSkinMask(float2 p)
 	return saturate(outer * prot);
 }
 
-float4 PSStabilize(VertData v_in) : TARGET
+float4 ApplyBeautyShared(
+	float2 src_px, float4 orig,
+	float4 bf, float4 broi, float4 bfuv, float4 btex, float4 bcol, float4 bret,
+	float4 re_cr, float4 re_ax, float4 le_cr, float4 le_ax,
+	float4 fcr, float4 rb_cr, float4 lb_cr, float4 mo_cr, float4 no_cr,
+	float4 ue_r_cr, float4 ue_l_cr, float4 eb_r_cr, float4 eb_l_cr,
+	float4 t_cr, float4 t_st, float use_ma)
 {
-	float2 r0, r1, off;
-	GetInvTransform(r0, r1, off);
-	float2 out_px = v_in.uv * output_size;
-	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
-	float2 uv = src_px / source_size;
-
-	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-		return float4(0.0, 0.0, 0.0, border_alpha);
-	}
-
-	float4 rgba = image.Sample(linear_clamp_sampler, uv);
-	return float4(rgba.rgb * multiplier, rgba.a);
-}
-
-float4 PSStabilizeReshape(VertData v_in) : TARGET
-{
-	float2 r0, r1, off;
-	GetInvTransform(r0, r1, off);
-	float2 out_px = v_in.uv * output_size;
-	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
-
-	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y) {
-		return float4(0.0, 0.0, 0.0, border_alpha);
-	}
-
-	src_px = ApplyAllReshaping(src_px);
-
-	float2 uv = src_px / source_size;
-	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-		return float4(0.0, 0.0, 0.0, border_alpha);
-	}
-
-	float4 rgba = image.Sample(linear_clamp_sampler, uv);
-	return float4(rgba.rgb * multiplier, rgba.a);
-}
-
-float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
-{
-	float2 r0, r1, off;
-	GetInvTransform(r0, r1, off);
-	float2 out_px = v_in.uv * output_size;
-	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
-
-	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y) {
-		return float4(0.0, 0.0, 0.0, border_alpha);
-	}
-
-	src_px = ApplyAllReshaping(src_px);
-	float2 uv = src_px / source_size;
-	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-		return float4(0.0, 0.0, 0.0, border_alpha);
-	}
-
-	float4 bf    = (use_gpu_params > 0.5) ? LoadGpuParam(27.0) : b_flags;
-	float4 broi  = (use_gpu_params > 0.5) ? LoadGpuParam(28.0) : b_roi_px;
-	float4 bfuv  = (use_gpu_params > 0.5) ? LoadGpuParam(30.0) : b_face_uv;
-	float4 btex  = (use_gpu_params > 0.5) ? LoadGpuParam(31.0) : b_tex_p;
-	float4 bcol  = (use_gpu_params > 0.5) ? LoadGpuParam(32.0) : b_col_p;
-	float4 bret  = (use_gpu_params > 0.5) ? LoadGpuParam(33.0) : b_ret_p;
-	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : bf.w;
-
-	float4 orig = image.Sample(linear_clamp_sampler, uv);
 	float3 rgb = orig.rgb;
 	float2 raw_roi_uv = (src_px - broi.xy) / max(broi.zw, float2(1.0, 1.0));
 	float2 roi_uv = clamp(raw_roi_uv, 0.0, 1.0);
@@ -380,9 +319,10 @@ float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
 	float4 atlas_m = (use_ma > 0.5 && in_roi > 0.5)
 	                     ? beauty_mask_atlas.Sample(linear_clamp_sampler, roi_uv)
 	                     : float4(0.0, 0.0, 0.0, 0.0);
-	float skin_m = (use_ma > 0.5) ? atlas_m.r : ComputeSkinMask(src_px);
+	float skin_m = (use_ma > 0.5)
+	                   ? atlas_m.r
+	                   : ComputeSkinMaskParams(src_px, fcr, bfuv, re_cr, re_ax, le_cr, le_ax, rb_cr, lb_cr, mo_cr, no_cr);
 
-	// 1. Multiscale edge-preserving skin smoothing + detail preservation
 	if (use_beauty_smoothing > 0.5 && bf.x > 0.5 && skin_m > 0.005) {
 		float3 fine_b = beauty_fine_image.Sample(linear_clamp_sampler, roi_uv).rgb;
 		float3 coarse_b = beauty_coarse_image.Sample(linear_clamp_sampler, roi_uv).rgb;
@@ -409,7 +349,6 @@ float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
 		rgb = lerp(rgb, max(retouched, 0.0), mix_w);
 	}
 
-	// 2. Localized skin tone, lighting & highlight softening
 	if (bf.y > 0.5 && skin_m > 0.005) {
 		float bright = bcol.x;
 		float warmth = bcol.y;
@@ -438,22 +377,15 @@ float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
 		rgb = lerp(rgb, c, skin_m);
 	}
 
-	// 3. Localized under-eye, eye brightening & conservative teeth whitening
 	if (bf.z > 0.5) {
 		float2 fu = bfuv.xy;
 		float2 fv = bfuv.zw;
-		float4 re_ax = (use_gpu_params > 0.5) ? LoadGpuParam(35.0) : b_ex_reye_ax;
-		float4 le_ax = (use_gpu_params > 0.5) ? LoadGpuParam(37.0) : b_ex_leye_ax;
 
 		if (bret.x > 0.005) {
 			float ue = 0.0;
 			if (use_ma > 0.5) {
 				ue = atlas_m.g;
 			} else {
-				float4 ue_r_cr = (use_gpu_params > 0.5) ? LoadGpuParam(42.0) : b_ue_r_cr;
-				float4 ue_l_cr = (use_gpu_params > 0.5) ? LoadGpuParam(43.0) : b_ue_l_cr;
-				float4 re_cr   = (use_gpu_params > 0.5) ? LoadGpuParam(34.0) : b_ex_reye_cr;
-				float4 le_cr   = (use_gpu_params > 0.5) ? LoadGpuParam(36.0) : b_ex_leye_cr;
 				float ue_r = EllipseMask(src_px, ue_r_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.25);
 				float ue_l = EllipseMask(src_px, ue_l_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.25);
 				ue = saturate(max(ue_r, ue_l) * (1.0 - EllipseMask(src_px, re_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.45)) *
@@ -468,8 +400,6 @@ float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
 			if (use_ma > 0.5) {
 				eb = atlas_m.b;
 			} else {
-				float4 eb_r_cr = (use_gpu_params > 0.5) ? LoadGpuParam(44.0) : b_eb_r_cr;
-				float4 eb_l_cr = (use_gpu_params > 0.5) ? LoadGpuParam(45.0) : b_eb_l_cr;
 				float eb_r = EllipseMask(src_px, eb_r_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.35);
 				float eb_l = EllipseMask(src_px, eb_l_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.35);
 				eb = max(eb_r, eb_l);
@@ -479,15 +409,12 @@ float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
 			rgb = rgb + rgb * (bret.y * 0.28 * eb * sclera_lik);
 		}
 
-		float4 t_cr = (use_gpu_params > 0.5) ? LoadGpuParam(46.0) : b_teeth_cr;
-		float4 t_st = (use_gpu_params > 0.5) ? LoadGpuParam(47.0) : b_teeth_st;
 		if (bret.z > 0.005 && t_st.x > 0.01) {
 			float tm = (use_ma > 0.5) ? atlas_m.a : (EllipseMask(src_px, t_cr, fu, fv, 0.30) * t_st.x);
 			float max_c = max(rgb.r, max(rgb.g, rgb.b));
 			float min_c = min(rgb.r, min(rgb.g, rgb.b));
 			float chroma = max_c - min_c;
 			float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-			// Conservative tooth likelihood: bright enough, low saturation (not red lips/tongue)
 			float tooth_lik = smoothstep(0.16, 0.45, luma) * (1.0 - smoothstep(0.12, 0.32, chroma));
 			float tw = saturate(tm * tooth_lik * bret.z);
 			float3 whitened = lerp(rgb, float3(luma, luma, luma) * 1.18 + 0.04, 0.65);
@@ -498,19 +425,168 @@ float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
 	return float4(saturate(rgb) * multiplier, orig.a);
 }
 
+// ============================================================================
+// CPU Compatibility Pixel Shaders (never reference gpu_params)
+// ============================================================================
+
+float4 PSStabilize(VertData v_in) : TARGET
+{
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	float4 rgba = image.Sample(linear_clamp_sampler, uv);
+	return float4(rgba.rgb * multiplier, rgba.a);
+}
+
+float4 PSStabilizeReshape(VertData v_in) : TARGET
+{
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	src_px = ApplyAllReshapingCpu(src_px);
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	float4 rgba = image.Sample(linear_clamp_sampler, uv);
+	return float4(rgba.rgb * multiplier, rgba.a);
+}
+
+float4 PSStabilizeReshapeBeauty(VertData v_in) : TARGET
+{
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	src_px = ApplyAllReshapingCpu(src_px);
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	float4 orig = image.Sample(linear_clamp_sampler, uv);
+	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : b_flags.w;
+	return ApplyBeautyShared(
+		src_px, orig, b_flags, b_roi_px, b_face_uv, b_tex_p, b_col_p, b_ret_p,
+		b_ex_reye_cr, b_ex_reye_ax, b_ex_leye_cr, b_ex_leye_ax,
+		b_face_cr, b_ex_rbrow_cr, b_ex_lbrow_cr, b_ex_mouth_cr, b_ex_nostr_cr,
+		b_ue_r_cr, b_ue_l_cr, b_eb_r_cr, b_eb_l_cr, b_teeth_cr, b_teeth_st, use_ma);
+}
+
 float4 PSBeautyMaskPreview(VertData v_in) : TARGET
 {
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(inv_row0, out_px), dot(inv_row1, out_px)) + inv_offset;
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+
+	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : b_flags.w;
+	float4 orig = image.Sample(linear_clamp_sampler, uv);
+	float2 raw_roi_uv = (src_px - b_roi_px.xy) / max(b_roi_px.zw, float2(1.0, 1.0));
+	float2 roi_uv = clamp(raw_roi_uv, 0.0, 1.0);
+	float in_roi = (raw_roi_uv.x >= 0.0 && raw_roi_uv.x <= 1.0 && raw_roi_uv.y >= 0.0 && raw_roi_uv.y <= 1.0) ? 1.0 : 0.0;
+	float4 atlas_m = (use_ma > 0.5 && in_roi > 0.5)
+	                     ? beauty_mask_atlas.Sample(linear_clamp_sampler, roi_uv)
+	                     : float4(0.0, 0.0, 0.0, 0.0);
+	float skin = (use_ma > 0.5)
+	                 ? atlas_m.r
+	                 : ComputeSkinMaskParams(src_px, b_face_cr, b_face_uv, b_ex_reye_cr, b_ex_reye_ax,
+	                                         b_ex_leye_cr, b_ex_leye_ax, b_ex_rbrow_cr, b_ex_lbrow_cr,
+	                                         b_ex_mouth_cr, b_ex_nostr_cr);
+	float ue = (use_ma > 0.5)
+	               ? atlas_m.g
+	               : max(EllipseMask(src_px, b_ue_r_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.25),
+	                     EllipseMask(src_px, b_ue_l_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.25));
+	float excl = max(EllipseMask(src_px, b_ex_reye_cr, b_ex_reye_ax.xy, float2(-b_ex_reye_ax.y, b_ex_reye_ax.x), 0.45),
+	                 max(EllipseMask(src_px, b_ex_leye_cr, b_ex_leye_ax.xy, float2(-b_ex_leye_ax.y, b_ex_leye_ax.x), 0.45),
+	                     EllipseMask(src_px, b_ex_mouth_cr, b_face_uv.xy, b_face_uv.zw, 0.50)));
+	float3 tint = orig.rgb * 0.55 + float3(0.45 * excl, 0.45 * skin, 0.45 * ue);
+	return float4(tint * multiplier, orig.a);
+}
+
+// ============================================================================
+// GPU Compute Pixel Shaders (read strictly from gpu_params, never CPU fx_*/b_*)
+// ============================================================================
+
+float4 PSStabilizeGpu(VertData v_in) : TARGET
+{
 	float2 r0, r1, off;
-	GetInvTransform(r0, r1, off);
+	GetInvTransformGpu(r0, r1, off);
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	float4 rgba = image.Sample(linear_clamp_sampler, uv);
+	return float4(rgba.rgb * multiplier, rgba.a);
+}
+
+float4 PSStabilizeReshapeGpu(VertData v_in) : TARGET
+{
+	float2 r0, r1, off;
+	GetInvTransformGpu(r0, r1, off);
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
+	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	src_px = ApplyAllReshapingGpu(src_px);
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	float4 rgba = image.Sample(linear_clamp_sampler, uv);
+	return float4(rgba.rgb * multiplier, rgba.a);
+}
+
+float4 PSStabilizeReshapeBeautyGpu(VertData v_in) : TARGET
+{
+	float2 r0, r1, off;
+	GetInvTransformGpu(r0, r1, off);
+	float2 out_px = v_in.uv * output_size;
+	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
+	if (src_px.x < 0.0 || src_px.x > source_size.x || src_px.y < 0.0 || src_px.y > source_size.y)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	src_px = ApplyAllReshapingGpu(src_px);
+	float2 uv = src_px / source_size;
+	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+		return float4(0.0, 0.0, 0.0, border_alpha);
+	float4 orig = image.Sample(linear_clamp_sampler, uv);
+	float4 bf = LoadGpuParam(27.0);
+	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : bf.w;
+	return ApplyBeautyShared(
+		src_px, orig, bf, LoadGpuParam(28.0), LoadGpuParam(30.0),
+		LoadGpuParam(31.0), LoadGpuParam(32.0), LoadGpuParam(33.0),
+		LoadGpuParam(34.0), LoadGpuParam(35.0), LoadGpuParam(36.0), LoadGpuParam(37.0),
+		LoadGpuParam(29.0), LoadGpuParam(38.0), LoadGpuParam(39.0), LoadGpuParam(40.0), LoadGpuParam(41.0),
+		LoadGpuParam(42.0), LoadGpuParam(43.0), LoadGpuParam(44.0), LoadGpuParam(45.0),
+		LoadGpuParam(46.0), LoadGpuParam(47.0), use_ma);
+}
+
+float4 PSBeautyMaskPreviewGpu(VertData v_in) : TARGET
+{
+	float2 r0, r1, off;
+	GetInvTransformGpu(r0, r1, off);
 	float2 out_px = v_in.uv * output_size;
 	float2 src_px = float2(dot(r0, out_px), dot(r1, out_px)) + off;
 	float2 uv = src_px / source_size;
 	if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
 		return float4(0.0, 0.0, 0.0, border_alpha);
 
-	float4 broi = (use_gpu_params > 0.5) ? LoadGpuParam(28.0) : b_roi_px;
-	float4 bfuv = (use_gpu_params > 0.5) ? LoadGpuParam(30.0) : b_face_uv;
-	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : ((use_gpu_params > 0.5) ? LoadGpuParam(27.0).w : b_flags.w);
+	float4 bf = LoadGpuParam(27.0);
+	float4 broi = LoadGpuParam(28.0);
+	float4 fcr = LoadGpuParam(29.0);
+	float4 bfuv = LoadGpuParam(30.0);
+	float4 re_cr = LoadGpuParam(34.0);
+	float4 re_ax = LoadGpuParam(35.0);
+	float4 le_cr = LoadGpuParam(36.0);
+	float4 le_ax = LoadGpuParam(37.0);
+	float4 rb_cr = LoadGpuParam(38.0);
+	float4 lb_cr = LoadGpuParam(39.0);
+	float4 mo_cr = LoadGpuParam(40.0);
+	float4 no_cr = LoadGpuParam(41.0);
+	float4 ue_r_cr = LoadGpuParam(42.0);
+	float4 ue_l_cr = LoadGpuParam(43.0);
+	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : bf.w;
 
 	float4 orig = image.Sample(linear_clamp_sampler, uv);
 	float2 raw_roi_uv = (src_px - broi.xy) / max(broi.zw, float2(1.0, 1.0));
@@ -519,59 +595,56 @@ float4 PSBeautyMaskPreview(VertData v_in) : TARGET
 	float4 atlas_m = (use_ma > 0.5 && in_roi > 0.5)
 	                     ? beauty_mask_atlas.Sample(linear_clamp_sampler, roi_uv)
 	                     : float4(0.0, 0.0, 0.0, 0.0);
-	float skin = (use_ma > 0.5) ? atlas_m.r : ComputeSkinMask(src_px);
-	float2 fu = bfuv.xy;
-	float2 fv = bfuv.zw;
-	float4 re_cr = (use_gpu_params > 0.5) ? LoadGpuParam(34.0) : b_ex_reye_cr;
-	float4 re_ax = (use_gpu_params > 0.5) ? LoadGpuParam(35.0) : b_ex_reye_ax;
-	float4 le_cr = (use_gpu_params > 0.5) ? LoadGpuParam(36.0) : b_ex_leye_cr;
-	float4 le_ax = (use_gpu_params > 0.5) ? LoadGpuParam(37.0) : b_ex_leye_ax;
-	float4 mo_cr = (use_gpu_params > 0.5) ? LoadGpuParam(40.0) : b_ex_mouth_cr;
-	float4 ue_r_cr = (use_gpu_params > 0.5) ? LoadGpuParam(42.0) : b_ue_r_cr;
-	float4 ue_l_cr = (use_gpu_params > 0.5) ? LoadGpuParam(43.0) : b_ue_l_cr;
+	float skin = (use_ma > 0.5)
+	                 ? atlas_m.r
+	                 : ComputeSkinMaskParams(src_px, fcr, bfuv, re_cr, re_ax, le_cr, le_ax, rb_cr, lb_cr, mo_cr, no_cr);
 	float ue = (use_ma > 0.5)
 	               ? atlas_m.g
 	               : max(EllipseMask(src_px, ue_r_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.25),
 	                     EllipseMask(src_px, ue_l_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.25));
 	float excl = max(EllipseMask(src_px, re_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.45),
 	                 max(EllipseMask(src_px, le_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.45),
-	                     EllipseMask(src_px, mo_cr, fu, fv, 0.50)));
+	                     EllipseMask(src_px, mo_cr, bfuv.xy, bfuv.zw, 0.50)));
 	float3 tint = orig.rgb * 0.55 + float3(0.45 * excl, 0.45 * skin, 0.45 * ue);
 	return float4(tint * multiplier, orig.a);
 }
 
 technique Draw
 {
-	pass
-	{
-		vertex_shader = VSDefault(v_in);
-		pixel_shader  = PSStabilize(v_in);
-	}
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSStabilize(v_in); }
 }
 
 technique DrawReshape
 {
-	pass
-	{
-		vertex_shader = VSDefault(v_in);
-		pixel_shader  = PSStabilizeReshape(v_in);
-	}
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSStabilizeReshape(v_in); }
 }
 
 technique DrawReshapeBeauty
 {
-	pass
-	{
-		vertex_shader = VSDefault(v_in);
-		pixel_shader  = PSStabilizeReshapeBeauty(v_in);
-	}
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSStabilizeReshapeBeauty(v_in); }
 }
 
 technique DrawBeautyMaskPreview
 {
-	pass
-	{
-		vertex_shader = VSDefault(v_in);
-		pixel_shader  = PSBeautyMaskPreview(v_in);
-	}
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBeautyMaskPreview(v_in); }
+}
+
+technique DrawGpu
+{
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSStabilizeGpu(v_in); }
+}
+
+technique DrawReshapeGpu
+{
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSStabilizeReshapeGpu(v_in); }
+}
+
+technique DrawReshapeBeautyGpu
+{
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSStabilizeReshapeBeautyGpu(v_in); }
+}
+
+technique DrawBeautyMaskPreviewGpu
+{
+	pass { vertex_shader = VSDefault(v_in); pixel_shader = PSBeautyMaskPreviewGpu(v_in); }
 }

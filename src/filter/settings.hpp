@@ -18,8 +18,8 @@ struct FilterSettings {
   TrackingAnchor tracking_anchor = TrackingAnchor::WeightedLandmarks;
 
   bool lock_position = true;
-  bool lock_scale = false;
-  bool lock_rotation = false;
+  bool lock_scale = true;
+  bool lock_rotation = true;
 
   float target_x = 0.5f;
   float target_y = 0.5f;
@@ -70,8 +70,8 @@ struct FilterSettings {
 
   int detection_resolution = 640;
   int detection_interval = 1;
-  int landmark_count = 68;
-  StabilizationGeometry stabilization_geometry = StabilizationGeometry::Rigid10;
+  int landmark_count = 126;
+  StabilizationGeometry stabilization_geometry = StabilizationGeometry::ExtendedRigid;
   bool temporal_optimization = false;
 
   // Processing Backends (GPU0 - GPU4)

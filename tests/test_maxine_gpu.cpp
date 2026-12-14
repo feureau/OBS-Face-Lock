@@ -1,5 +1,6 @@
 #include "effects/effect-stack.hpp"
 #include "filter/settings.hpp"
+#include "filter/settings-registry.hpp"
 #include "gpu/d3d11-interop.hpp"
 #include "gpu/gpu-compute-pipeline.hpp"
 #include "maxine/landmark-tracker.hpp"
@@ -1996,6 +1997,8 @@ bool run_active_effect_gpu_compute_rendering_tests(ID3D11Device* device,
   FilterSettings base{};
   base.geometry_backend = GeometryBackend::GpuCompute;
   base.lock_position = false;
+  base.lock_scale = false;
+  base.lock_rotation = false;
   base.fx_reshape_enabled = true;
   base.beauty_enabled = true;
   if (!render_case(base, true, true, true, px_a)) return false;
@@ -2042,6 +2045,43 @@ bool run_active_effect_gpu_compute_rendering_tests(ID3D11Device* device,
 
   // Transition back to Neutral
   if (!render_case(base, false, true, true, px_back) || !check_stats("Transition Active->Neutral", px_back, src_ref, false)) return false;
+
+  // Test F: New Factory Defaults (126-pt, ExtendedRigid, all 3 locks enabled, Hard Lock, GPU Compute)
+  {
+    FilterSettings def_s{};
+    std::vector<uint8_t> px_def;
+    if (!render_case(def_s, true, false, false, px_def) ||
+        !check_stats("Test F (Factory Defaults: 126pt ExtendedRigid AllLocks)", px_def, src_ref, true, true)) {
+      return false;
+    }
+
+    // Reset nonzero reshaping & beauty parameters, then reset groups & all
+    FilterSettings mod = def_s;
+    mod.fx_reshape_enabled = true;
+    mod.fx_eye_size = 0.30f;
+    mod.beauty_enabled = true;
+    mod.beauty_skin_brightness = 0.30f;
+    std::vector<uint8_t> px_mod, px_reset_fx, px_reset_bt, px_reset_all;
+    if (!render_case(mod, false, true, true, px_mod) ||
+        !check_stats("Reset Flow Active FX+Beauty", px_mod, src_ref, true, true)) {
+      return false;
+    }
+    reset_group(mod, SettingGroup::FacialReshaping);
+    if (!render_case(mod, false, false, true, px_reset_fx) ||
+        !check_stats("Reset Group FacialReshaping", px_reset_fx, src_ref, true, true)) {
+      return false;
+    }
+    reset_group(mod, SettingGroup::Beauty);
+    if (!render_case(mod, false, false, false, px_reset_bt) ||
+        !check_stats("Reset Group Beauty", px_reset_bt, src_ref, true, true)) {
+      return false;
+    }
+    reset_all_settings(mod);
+    if (!render_case(mod, true, false, false, px_reset_all) ||
+        !check_stats("Reset All Settings", px_reset_all, src_ref, true, true)) {
+      return false;
+    }
+  }
 
   return true;
 }

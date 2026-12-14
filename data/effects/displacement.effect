@@ -1,6 +1,5 @@
 uniform float4x4 ViewProj;
 uniform texture2d gpu_params;
-uniform float use_gpu_params;
 uniform float4 fx_disp_roi_px; // (roi_x, roi_y, roi_w, roi_h)
 
 uniform float4 fx_flags;       // (eyes_active, nose_active, face_width_active, mouth_active)
@@ -155,57 +154,66 @@ float2 ApplyContourInverse(float2 p, float4 cr, float4 du, float2 v)
 	return p + du.xy * (t * t);
 }
 
+float4 FinalizeDisp(float2 p, float2 p0, float2 uv)
+{
+	float2 disp = p - p0;
+	float edge = smoothstep(0.0, 0.04, uv.x) * smoothstep(1.0, 0.96, uv.x) *
+	             smoothstep(0.0, 0.04, uv.y) * smoothstep(1.0, 0.96, uv.y);
+	disp *= edge;
+	return float4(disp.x, disp.y, 0.0, 1.0);
+}
+
 float4 PSGenerateDisplacement(VertData v_in) : TARGET
 {
-	float4 roi   = (use_gpu_params > 0.5) ? LoadGpuParam(48.0) : fx_disp_roi_px;
-	if (roi.z < 1.0 || roi.w < 1.0) {
+	if (fx_disp_roi_px.z < 1.0 || fx_disp_roi_px.w < 1.0)
 		return float4(0.0, 0.0, 0.0, 1.0);
-	}
-	float4 flg   = (use_gpu_params > 0.5) ? LoadGpuParam(2.0)  : fx_flags;
-	float4 flg2  = (use_gpu_params > 0.5) ? LoadGpuParam(3.0)  : fx_flags2;
 
+	float2 p0 = fx_disp_roi_px.xy + v_in.uv * fx_disp_roi_px.zw;
+	float2 p = p0;
+
+	if (fx_flags.z > 0.5) {
+		float2 cv = fx_contour_v.xy;
+		p = ApplyContourInverse(p, fx_c0_cr, fx_c0_du, cv);
+		p = ApplyContourInverse(p, fx_c1_cr, fx_c1_du, cv);
+		p = ApplyContourInverse(p, fx_c2_cr, fx_c2_du, cv);
+		p = ApplyContourInverse(p, fx_c3_cr, fx_c3_du, cv);
+	}
+	if (fx_flags2.x > 0.5) p = ApplyChinInverse(p, fx_chin_cr, fx_chin_ax, fx_chin_sv);
+	if (fx_flags.w > 0.5)  p = ApplyMouthInverse(p, fx_mouth_cr, fx_mouth_ax);
+	if (fx_flags.y > 0.5)  p = ApplyNoseInverse(p, fx_nose_cr, fx_nose_ax, fx_nose_v.xy);
+	if (fx_flags.x > 0.5) {
+		p = ApplyEyeInverse(p, fx_eye_r_cr, fx_eye_r_ax, fx_eye_r_st);
+		p = ApplyEyeInverse(p, fx_eye_l_cr, fx_eye_l_ax, fx_eye_l_st);
+	}
+	return FinalizeDisp(p, p0, v_in.uv);
+}
+
+float4 PSGenerateDisplacementGpu(VertData v_in) : TARGET
+{
+	float4 roi  = LoadGpuParam(48.0);
+	if (roi.z < 1.0 || roi.w < 1.0)
+		return float4(0.0, 0.0, 0.0, 1.0);
+
+	float4 flg  = LoadGpuParam(2.0);
+	float4 flg2 = LoadGpuParam(3.0);
 	float2 p0 = roi.xy + v_in.uv * roi.zw;
 	float2 p = p0;
 
 	if (flg.z > 0.5) {
-		float2 cv = (use_gpu_params > 0.5) ? LoadGpuParam(26.0).xy : fx_contour_v.xy;
-		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(18.0) : fx_c0_cr,
-		                           (use_gpu_params > 0.5) ? LoadGpuParam(19.0) : fx_c0_du, cv);
-		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(20.0) : fx_c1_cr,
-		                           (use_gpu_params > 0.5) ? LoadGpuParam(21.0) : fx_c1_du, cv);
-		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(22.0) : fx_c2_cr,
-		                           (use_gpu_params > 0.5) ? LoadGpuParam(23.0) : fx_c2_du, cv);
-		p = ApplyContourInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(24.0) : fx_c3_cr,
-		                           (use_gpu_params > 0.5) ? LoadGpuParam(25.0) : fx_c3_du, cv);
+		float2 cv = LoadGpuParam(26.0).xy;
+		p = ApplyContourInverse(p, LoadGpuParam(18.0), LoadGpuParam(19.0), cv);
+		p = ApplyContourInverse(p, LoadGpuParam(20.0), LoadGpuParam(21.0), cv);
+		p = ApplyContourInverse(p, LoadGpuParam(22.0), LoadGpuParam(23.0), cv);
+		p = ApplyContourInverse(p, LoadGpuParam(24.0), LoadGpuParam(25.0), cv);
 	}
-	if (flg2.x > 0.5) {
-		p = ApplyChinInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(15.0) : fx_chin_cr,
-		                        (use_gpu_params > 0.5) ? LoadGpuParam(16.0) : fx_chin_ax,
-		                        (use_gpu_params > 0.5) ? LoadGpuParam(17.0) : fx_chin_sv);
-	}
-	if (flg.w > 0.5) {
-		p = ApplyMouthInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(13.0) : fx_mouth_cr,
-		                         (use_gpu_params > 0.5) ? LoadGpuParam(14.0) : fx_mouth_ax);
-	}
-	if (flg.y > 0.5) {
-		p = ApplyNoseInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(10.0) : fx_nose_cr,
-		                        (use_gpu_params > 0.5) ? LoadGpuParam(11.0) : fx_nose_ax,
-		                        (use_gpu_params > 0.5) ? LoadGpuParam(12.0).xy : fx_nose_v.xy);
-	}
+	if (flg2.x > 0.5) p = ApplyChinInverse(p, LoadGpuParam(15.0), LoadGpuParam(16.0), LoadGpuParam(17.0));
+	if (flg.w > 0.5)  p = ApplyMouthInverse(p, LoadGpuParam(13.0), LoadGpuParam(14.0));
+	if (flg.y > 0.5)  p = ApplyNoseInverse(p, LoadGpuParam(10.0), LoadGpuParam(11.0), LoadGpuParam(12.0).xy);
 	if (flg.x > 0.5) {
-		p = ApplyEyeInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(4.0) : fx_eye_r_cr,
-		                       (use_gpu_params > 0.5) ? LoadGpuParam(5.0) : fx_eye_r_ax,
-		                       (use_gpu_params > 0.5) ? LoadGpuParam(6.0) : fx_eye_r_st);
-		p = ApplyEyeInverse(p, (use_gpu_params > 0.5) ? LoadGpuParam(7.0) : fx_eye_l_cr,
-		                       (use_gpu_params > 0.5) ? LoadGpuParam(8.0) : fx_eye_l_ax,
-		                       (use_gpu_params > 0.5) ? LoadGpuParam(9.0) : fx_eye_l_st);
+		p = ApplyEyeInverse(p, LoadGpuParam(4.0), LoadGpuParam(5.0), LoadGpuParam(6.0));
+		p = ApplyEyeInverse(p, LoadGpuParam(7.0), LoadGpuParam(8.0), LoadGpuParam(9.0));
 	}
-
-	float2 disp = p - p0;
-	float edge = smoothstep(0.0, 0.04, v_in.uv.x) * smoothstep(1.0, 0.96, v_in.uv.x) *
-	             smoothstep(0.0, 0.04, v_in.uv.y) * smoothstep(1.0, 0.96, v_in.uv.y);
-	disp *= edge;
-	return float4(disp.x, disp.y, 0.0, 1.0);
+	return FinalizeDisp(p, p0, v_in.uv);
 }
 
 technique GenerateDisplacement
@@ -214,5 +222,14 @@ technique GenerateDisplacement
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSGenerateDisplacement(v_in);
+	}
+}
+
+technique GenerateDisplacementGpu
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGenerateDisplacementGpu(v_in);
 	}
 }

@@ -19,3 +19,4 @@
 - Landmark masks cannot segment beards, mustaches, glasses, or hands covering the face; reduce **Skin Smoothing** or increase **Detail Preservation** if facial hair softens too much.
 - **Teeth Whitening** uses conservative low-chroma + luminance filtering inside the open mouth and stays inactive when the mouth is closed.
 - **Highlight Softening / Shine** compresses bright specular highlights rather than performing physical specular separation.
+- **Granular Resets:** Every beauty control has a compact right-aligned reset-arrow icon on the same row (muted at default, full contrast when modified, switching **Beauty Preset** to `Custom` if other preset sliders remain active). Subgroup headers (**Beauty Quality**, **Skin Texture**, **Skin Tone and Lighting**, **Localized Retouching**) reset independently, and the **Beauty & Retouching** group reset icon remains available even when Beauty is disabled.

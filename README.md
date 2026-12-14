@@ -65,7 +65,7 @@ Screenshot and video comparison captures are tracked in the [Documentation Media
 ### Currently Implemented & Tested
 - **Real-Time Facial Tracking:** Local GPU-accelerated inference using **NVIDIA Broadcast AR SDK v0.8.7** (`68-point` and `126-point` landmark models + 3D head pose quaternion).
 - **Same-Frame GPU Pipeline:** Direct3D 11 ↔ CUDA interoperability (`GS_BGRA_UNORM`) with zero full-frame CPU readbacks in normal operation; final rendering samples the full-resolution original source texture with hardware sRGB/alpha preservation.
-- **Pose-Aware 3D Geometry Estimation:** Fits a 10-point canonical rigid eye-and-nose template using iterative Huber weighted least squares (`IRLS`) so turning your head left/right (`±45°` yaw) or nodding (`±30°` pitch) does not cause false zoom-in.
+- **Pose-Aware 3D Geometry Estimation:** Fits a canonical rigid eye-and-nose template (`Extended Rigid (17 points)` by default; also supports `Rigid (10 points)`, `Adaptive Full Face`, and `Full Face (Experimental)`) using iterative Huber weighted least squares (`IRLS`) so turning your head left/right (`±45°` yaw) or nodding (`±30°` pitch) does not cause false zoom-in.
 - **Independent Stabilization Locks:** Toggle **Position Lock**, **Scale Lock**, and **Rotation Lock** (in-plane head roll) independently, with confidence-based hold when scale or roll becomes unreliable at extreme angles.
 - **Motion Filtering & Presets:** `Hard Lock` (default, 0% smoothing), `Responsive Lock` (low-lag One Euro + confidence-gated adaptive motion boost), `Balanced Lock`, `Stable Lock`, `Smooth Follow`, and `Custom`, plus standalone **Low-Pass Filter**, **One Euro Filter**, and **Diagnostic Fixed 0.1 Hz** modes.
 - **Framing & Mirroring:** Manual zoom (`1.00×–4.00×`), independent Target X/Y (`0–100%`), output-space **Mirror horizontally**, output resolution presets (`Source`, `1080p`, `1440p`, `4K`, `Vertical`, `Custom`), and exact 3-mode edge handling (`Transparent borders`, `Black borders`, `Clamp to source`).
@@ -91,7 +91,7 @@ Screenshot and video comparison captures are tracked in the [Documentation Media
 | Component | Requirement | Notes |
 |---|---|---|
 | **Operating System** | Windows 10 / Windows 11 (64-bit) | Windows x64 only; Linux, macOS, and Windows ARM are not supported |
-| **OBS Studio** | OBS Studio 31.1+ (Direct3D 11 renderer) | Built against `libobs` 31.1.1; tested on OBS Studio 33.0.3 |
+| **OBS Studio** | OBS Studio 33.0.3 (Direct3D 11 renderer, Qt 6.11.1 runtime) | Primary runtime target: OBS Studio 33.0.3 x64 (`libobs` C ABI + Qt6 `2026-10-23`) |
 | **GPU** | NVIDIA GeForce RTX (20 / 30 / 40 / 50 Series) or supported NVIDIA RTX workstation GPU | Required by NVIDIA AR SDK; **tested on NVIDIA GeForce RTX 4070 SUPER** (other RTX models are supported by NVIDIA's SDK but not yet independently benchmarked by this project) |
 | **NVIDIA AR SDK** | **NVIDIA Broadcast AR SDK v0.8.7** | Installed separately from the plugin (see below) |
 | **NVIDIA Driver** | Recent NVIDIA Game Ready / Studio driver compatible with AR SDK v0.8.7 | Tested on driver `617.42` |
@@ -150,22 +150,24 @@ Download and install OBS Studio (64-bit) from [obsproject.com/download](https://
 1. Open OBS Studio and select your camera source (e.g., Video Capture Device).
 2. Right-click the source → **Filters** → click **+** under **Effect Filters** → choose **Face Lock (NVIDIA Maxine)**.
 3. Verify **Backend Status** shows `NVIDIA AR SDK 0.8.7.0 ready`.
-4. Confirm **Enable Face Lock** and **Lock Position** are checked.
-5. Under **Stabilization Preset**, switch from the factory default (`Hard Lock`) to **Balanced Lock** or **Responsive Lock (Low Lag)** for your first test.
+4. By factory default, **Enable Face Lock**, **Lock Position**, **Lock Scale (Face Size)**, and **Lock Rotation (Head Roll)** are all enabled with **Hard Lock (`0%` smoothing)**, **126 points (High Detail)**, **Extended Rigid (17 points)**, and **GPU Compute**.
+5. For smoother talking-head motion, switch **Stabilization Preset** from `Hard Lock` to **Balanced Lock** or **Responsive Lock (Low Lag)**.
 6. Keep **Edge Handling** on **Transparent borders** and **Manual Zoom** at `1.00×`.
-7. Move your head left/right/up/down—your face should stay pinned to the center (`50%`, `50%`).
-8. Once position tracking feels right, optionally enable **Lock Scale (Face Size)** and/or **Lock Rotation (Head Roll)**.
+7. Move your head left/right/up/down, lean closer/farther, and tilt your head—your face should stay centered, scaled, and upright at (`50%`, `50%`).
+8. You can toggle **Lock Scale** or **Lock Rotation** off anytime, or click any inline right-column reset-arrow icon (`↶`), section/subgroup header reset icon, or **Reset All Settings** to restore factory defaults.
 
 | Setting | Recommended First-Use Value | Factory Default |
 |---|---|---|
 | **Stabilization Preset** | `Balanced Lock` (or `Responsive Lock`) | `Hard Lock (0% Smoothing)` |
 | **Lock Position** | Enabled | Enabled |
-| **Lock Scale (Face Size)** | Disabled initially | Disabled |
-| **Lock Rotation (Head Roll)** | Disabled initially | Disabled |
+| **Lock Scale (Face Size)** | Enabled (or disable if background zoom is distracting) | Enabled |
+| **Lock Rotation (Head Roll)** | Enabled (or disable if background tilt is distracting) | Enabled |
 | **Manual Zoom** | `1.00×` | `1.00×` |
 | **Target X / Target Y** | `50%` / `50%` | `50%` / `50%` |
 | **Edge Handling** | `Transparent borders` | `Transparent borders` |
-| **Landmark Model** | `68 points (Performance)` | `68 points (Performance)` |
+| **Landmark Model** | `126 points (High Detail)` | `126 points (High Detail)` |
+| **Stabilization Geometry** | `Extended Rigid (17 points)` | `Extended Rigid (17 points)` |
+| **Geometry Backend** | `GPU Compute` | `GPU Compute` |
 | **Detection Interval** | `1` (Every frame) | `1` (Every frame) |
 
 ---
@@ -201,7 +203,7 @@ Compensates for in-plane head tilt (tilting your ear toward your shoulder) by ro
 
 ## Stabilization Preset Guide
 
-Every value below matches the exact preset definitions in [src/ui/properties.cpp](src/ui/properties.cpp):
+Every value below matches the exact preset definitions in [src/filter/settings-registry.cpp](src/filter/settings-registry.cpp):
 
 | Preset | Algorithm | Adaptive | Motion Boost | Pos Smoothing | Scale Smoothing | Rot Smoothing | Responsiveness | Deriv. Cutoff |
 |---|---|---|---|---:|---:|---:|---:|---:|
@@ -288,17 +290,17 @@ Temporal smoothing reduces frame-to-frame AI landmark jitter by blending with re
 ## Camera Setup & Advanced Tracking Settings
 
 - **Lighting & Framing:** Use even front lighting, avoid strong backlighting, keep your camera near eye level, and leave enough physical headroom so your face stays inside the sensor frame during normal movement.
-- **Landmark Model:** `68 points (Performance)` (default, lower GPU cost) or `126 points (High Detail)`. Only one model runs at a time; switching models safely reinitializes the active Maxine landmark feature and resets transient tracking state while preserving all presets, smoothing, mirroring, and framing settings.
+- **Landmark Model:** `126 points (High Detail, Default)` or `68 points (Performance)`. Only one model runs at a time; switching models safely reinitializes the active Maxine landmark feature and resets transient tracking state while preserving all presets, smoothing, mirroring, and framing settings.
 - **Stabilization Geometry:** Controls how many AI-detected landmarks contribute to the pose-aware 3D stabilization fit (separate from the AI Landmark Model above):
-  - `Rigid (10 points)` *(default)* — eye corners, nose bridge, and nostrils; lowest CPU cost (`~1–4 µs`) and immune to mouth/brow expressions.
-  - `Extended Rigid (17 points)` — adds subnasale and lower eyelid rim landmarks; reduces raw stationary jitter by ~28–30% while remaining expression-resistant.
+  - `Extended Rigid (17 points, Default)` — eye corners, nose bridge, nostrils, subnasale, and lower eyelid rim landmarks; reduces raw stationary jitter by ~28–30% over `Rigid (10 points)` while remaining expression-resistant.
+  - `Rigid (10 points)` — eye corners, nose bridge, and nostrils; lowest CPU cost (`~1–4 µs`) and immune to mouth/brow expressions.
   - `Adaptive Full Face` — uses all 68 mapped landmarks with region-normalized budgets, confidence, pose-visibility, expression-attenuation (speech/blink), and IRLS Huber weighting.
   - `Full Face (Experimental)` — equal anatomical weights across all 68 mapped landmarks for benchmarking; susceptible to speech/expression drift.
 - **Detection Resolution:** `320`, `640` (default), `960`, `1280`, or `Native`. Only the downscaled inference copy uses this resolution; final output always renders from the full-resolution source texture.
 - **Detection Interval:** `1` (every frame, default) up to `10`. Skipping frames lowers GPU load at the cost of tracking lag.
 - **Lost Face Recovery:** Holds the last valid pose for `Lost Face Hold (ms)` (`500 ms` default), then either returns smoothly to baseline over `Lost Face Return (ms)` (`300 ms` default) or holds forever (`After Hold Expires`).
 
-For the full 1-to-1 reference of every OBS UI property, range, and default, see **[docs/settings-reference.md](docs/settings-reference.md)**.
+For the full 1-to-1 reference of every OBS UI property, range, factory default, and the 4-level granular Reset system (Individual Property, Preset Dropdown, Group/Subgroup, and Reset All Settings), see **[docs/settings-reference.md](docs/settings-reference.md)**.
 
 ---
 
@@ -377,10 +379,11 @@ See **[docs/stabilization-architecture.md](docs/stabilization-architecture.md)**
 
 ### Developer Prerequisites
 - Windows 10/11 x64
-- Visual Studio 2022 (or Build Tools 2022) with **Desktop development with C++** and Windows 10/11 SDK
+- Visual Studio 2022 (or Build Tools 2022) with **Desktop development with C++** and Windows 10/11 SDK (`10.0.26100.0`)
 - CMake 3.28+ (VS 2022 bundled CMake 3.31 works)
 - Git
 - **NVIDIA AR SDK v0.8.7** runtime installed (default: `C:\Program Files\NVIDIA Corporation\NVIDIA AR SDK`)
+- **OBS 33 Qt6 SDK (`2026-10-23`, Qt 6.11.1):** Required when `ENABLE_QT=ON` (default in `windows-x64` preset for compact inline reset icons). For offline builds, download [`windows-deps-qt6-2026-10-23-x64.zip`](https://github.com/obsproject/obs-deps/releases/download/2026-10-23/windows-deps-qt6-2026-10-23-x64.zip) (SHA-256: `78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47`) into `.deps\windows-deps-qt6-2026-10-23-x64.zip`. Pass `-DENABLE_QT=OFF` for a non-Qt compatibility build using native stacked reset buttons.
 
 ### Clone & Fetch Pinned Legacy Maxine Headers
 `third_party/maxine` is excluded from Git. Clone NVIDIA's legacy AR SDK repository at the pinned commit recorded in [docs/dependency-manifest.json](docs/dependency-manifest.json):
@@ -418,8 +421,9 @@ ctest --test-dir build_x64 -C RelWithDebInfo --output-on-failure -V
 ```
 
 - **Automated Test Suites:**
-  - `obs_face_lock_core_tests` — pure C++20 math, affine transforms, edge clamping, pose-aware 3D IRLS invariance, smoothing algorithms, presets, mirroring, and settings sanitization (runs without GPU/OBS).
+  - `obs_face_lock_core_tests` — pure C++20 math, affine transforms, edge clamping, pose-aware 3D IRLS invariance, smoothing algorithms, presets, mirroring, settings registry/resets, and settings sanitization (runs without GPU/OBS/Qt).
   - `obs_face_lock_gpu_integration` — real D3D11 + CUDA interop + `stabilize.effect` sRGB color/alpha preservation + live Maxine 68-pt/126-pt inference on `third_party/maxine/resources/ar_001.png` (requires NVIDIA RTX + AR SDK v0.8.7).
+  - `obs_face_lock_ui_tests` — headless Qt6 (`QT_QPA_PLATFORM=offscreen`) layout compaction, right-column alignment, default/modified icon states, tooltip cleanup, and signal preservation tests (built when `ENABLE_QT=ON`).
 
 ---
 

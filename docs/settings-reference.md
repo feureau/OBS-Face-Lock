@@ -1,6 +1,14 @@
 # Settings Reference
 
-Complete 1-to-1 reference of every OBS Studio property exposed by **Face Lock (NVIDIA Maxine)** (`obs_face_lock_filter`), matching [src/ui/properties.cpp](../src/ui/properties.cpp) and [data/locale/en-US.ini](../data/locale/en-US.ini).
+Complete 1-to-1 reference of every OBS Studio property exposed by **Face Lock (NVIDIA Maxine)** (`obs_face_lock_filter`), matching [src/filter/settings-registry.cpp](../src/filter/settings-registry.cpp), [src/ui/properties.cpp](../src/ui/properties.cpp), and [data/locale/en-US.ini](../data/locale/en-US.ini).
+
+## Granular 4-Level Reset System
+- **Level 1 — Individual Property Reset:** Every configurable property has a compact `16×16` (`24×24` hit target) counterclockwise reset-arrow icon aligned in a dedicated right-hand column on the same row as its control. Icons appear muted when at factory default and at full foreground contrast when modified, with descriptive tooltips showing the factory default value. Clicking an icon restores only that setting; if it belongs to a preset domain and no longer matches a predefined preset, the preset dropdown automatically switches to `Custom`.
+- **Level 2 — Preset Reset:** Clicking the reset icon on a preset dropdown (`Stabilization Preset`, `Reshaping Preset`, `Beauty Preset`) restores the factory-default preset (`Hard Lock` or `Neutral`) **and** applies all preset-owned parameters without altering unrelated settings (such as enable toggles, master strength, zoom, or locks).
+- **Level 3 — Group & Subgroup Reset:** Every major section (`Backend Status`, `Stabilization`, `Framing & Output`, `Facial Reshaping`, `Beauty & Retouching`, `Tracking & AI`, `Processing Backend`, `Multi-Person`, `Diagnostics`) and logical subgroup (`Position Lock`, `Scale Lock`, `Rotation Lock`, `Eyes`, `Nose`, `Face Shape`, `Jaw and Chin`, `Lips and Mouth`, `Beauty Quality`, `Skin Texture`, `Skin Tone and Lighting`, `Localized Retouching`) has a compact right-aligned header reset icon. **Reset Facial Reshaping** and **Reset Beauty Settings** remain accessible even when those effects are disabled.
+- **Level 4 — Complete Filter Reset:** **Reset All Settings** (explicitly labeled at the bottom of the panel) and the native OBS **Defaults** button restore every plugin setting to the authoritative factory defaults without modifying other OBS filters or deleting diagnostic files. Existing saved configurations retain their explicitly saved values on load.
+- **Viewport Stability:** Ordinary value changes (sliders, spinboxes, checkboxes, and `Custom` preset transitions) update runtime settings, preset dropdowns, and reset-icon states **in place** without rebuilding the properties UI. Structural refreshes (showing/hiding dependent controls, applying presets, or resets) preserve the visible property anchor relative to the viewport.
+- **Compatibility Fallback:** In builds with `ENABLE_QT=OFF` or if the scoped Qt layout adapter cannot verify a properties container, OBS's native stacked reset buttons remain intact and functional.
 
 ---
 
@@ -19,8 +27,8 @@ Complete 1-to-1 reference of every OBS Studio property exposed by **Face Lock (N
 |---|---|---|---|---|
 | **Enable Face Lock** | `enabled` | Checkbox (`bool`) | `true` | Unchecking bypasses the filter completely (`obs_source_skip_video_filter`) |
 | **Lock Position** | `lock_position` | Checkbox (`bool`) | `true` | Keeps tracked facial anchor pinned to Target X/Y |
-| **Lock Scale (Face Size)** | `lock_scale` | Checkbox (`bool`) | `false` | Compensates for camera distance changes |
-| **Lock Rotation (Head Roll)** | `lock_rotation` | Checkbox (`bool`) | `false` | Compensates for in-plane head tilt |
+| **Lock Scale (Face Size)** | `lock_scale` | Checkbox (`bool`) | `true` | Compensates for camera distance changes |
+| **Lock Rotation (Head Roll)** | `lock_rotation` | Checkbox (`bool`) | `true` | Compensates for in-plane head tilt |
 | **Stabilization Preset** | `stabilization_preset` | `Hard Lock (0% Smoothing)`, `Responsive Lock (Low Lag)`, `Balanced Lock`, `Stable Lock`, `Smooth Follow`, `Custom` | `Hard Lock (0% Smoothing)` | Selecting a preset sets smoothing sliders/algorithm without changing Zoom, Target, Mirroring, Edge Handling, or Lock toggles; manual edits switch to `Custom` |
 | **Smoothing Algorithm** | `smoothing_algorithm` | `None (Raw)`, `Low-Pass Filter`, `One Euro Filter (Adaptive)`, `Diagnostic Fixed 0.1 Hz` | `None (Raw)` | `Diagnostic Fixed 0.1 Hz` is for developer verification only |
 | **Adaptive Smoothing** | `adaptive_smoothing` | Checkbox (`bool`) | `false` | Visible when `One Euro Filter` is selected |
@@ -59,15 +67,15 @@ Complete 1-to-1 reference of every OBS Studio property exposed by **Face Lock (N
 
 ---
 
-## 4. Tracking Quality & Lost Face
+## 4. Tracking & AI (Lost Face & Model)
 
 | UI Label | Internal Key | Range / Options | Factory Default | Notes |
 |---|---|---|---|---|
 | **Facial Anchor** | `tracking_anchor` | `Weighted Rigid Landmarks (Default)`, `Nose Bridge`, `Eye Midpoint`, `Bounding Box Center` | `Weighted Rigid Landmarks (Default)` | Weighted = 60% eye midpoint + 40% nose bridge |
 | **Detection Resolution (Long Edge)** | `detection_resolution` | `320 px`, `640 px (Default)`, `960 px`, `1280 px`, `Native` (`0`) | `640` | Downscaled inference resolution only; never upscales small sources |
 | **Detection Interval (Frames)** | `detection_interval` | `1–10` | `1` | `1` runs Maxine every frame |
-| **Landmark Model** | `landmark_count` | `68 points (Performance)`, `126 points (High Detail)` | `68` (`68 points (Performance)`) | Runs one active model at a time; safely reinitializes Maxine landmark feature and resets transient tracking state while preserving all user settings, presets, mirroring, and framing |
-| **Stabilization Geometry** | `stabilization_geometry` | `Rigid (10 points)`, `Extended Rigid (17 points)`, `Adaptive Full Face`, `Full Face (Experimental)` | `Rigid (10 points)` | Selects which landmarks contribute to pose-aware 3D fitting; preserves scale/rotation references on switch |
+| **Landmark Model** | `landmark_count` | `68 points (Performance)`, `126 points (High Detail, Default)` | `126` (`126 points (High Detail, Default)`) | Runs one active model at a time; safely reinitializes Maxine landmark feature and resets transient tracking state while preserving all user settings, presets, mirroring, and framing |
+| **Stabilization Geometry** | `stabilization_geometry` | `Rigid (10 points)`, `Extended Rigid (17 points, Default)`, `Adaptive Full Face`, `Full Face (Experimental)` | `Extended Rigid (17 points, Default)` | Selects which landmarks contribute to pose-aware 3D fitting; preserves scale/rotation references on switch |
 | **Maxine Temporal Optimization** | `temporal_optimization` | Checkbox (`bool`) | `false` | Enables NVIDIA SDK internal temporal filtering; leave off unless testing |
 | **Lost Face Hold (ms)** | `lost_face_hold_ms` | `0–5000 ms` (step `50`) | `500 ms` | Duration to hold last valid pose when face is lost |
 | **After Hold Expires** | `lost_face_action` | `Return to Baseline`, `Hold Last Position` | `Return to Baseline` | Behavior after hold timer expires |

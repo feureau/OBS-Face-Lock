@@ -1,5 +1,6 @@
 #include "effects/effect-stack.hpp"
 #include "filter/settings.hpp"
+#include "filter/settings-registry.hpp"
 #include "tracking/edge-solver.hpp"
 #include "tracking/face-geometry.hpp"
 #include "tracking/landmark-anchor.hpp"
@@ -269,8 +270,8 @@ void test_motion_modes_and_state_machine() {
 void test_settings_defaults_and_sanitization() {
   FilterSettings def{};
   check(def.enabled == true, "Default enabled");
-  check(def.lock_position == true && def.lock_scale == false && def.lock_rotation == false,
-        "Default lock flags");
+  check(def.lock_position == true && def.lock_scale == true && def.lock_rotation == true,
+        "Default lock flags (all three enabled)");
   check(def.edge_handling == EdgeHandling::Transparent, "Default edge transparent");
   check(near(def.zoom, 1.0f, 1e-6f), "Default zoom 1.0");
   check(def.tracking_mode == TrackingMode::HardLock, "Default HardLock");
@@ -983,8 +984,8 @@ void test_stabilization_geometry_modes_and_benchmarks() {
           "StabilizationGeometry string round-trip");
   }
   FilterSettings s_def{};
-  check(s_def.stabilization_geometry == StabilizationGeometry::Rigid10,
-        "Default StabilizationGeometry is Rigid10");
+  check(s_def.stabilization_geometry == StabilizationGeometry::ExtendedRigid,
+        "Default StabilizationGeometry is ExtendedRigid");
 
   constexpr std::array<StabilizationGeometry, 4> kModes = {
       StabilizationGeometry::Rigid10,
@@ -1417,6 +1418,312 @@ void test_gpu_backend_settings_and_defaults() {
   check(parse_beauty_filter_algorithm(to_string(BeautyFilterAlgorithm::FastGuidedFilter)) == BeautyFilterAlgorithm::FastGuidedFilter, "roundtrip FastGuidedFilter");
 }
 
+void test_factory_defaults_and_reset_system() {
+  const FilterSettings& def = factory_default_settings();
+  check(def.lock_position == true, "Factory default lock_position=true");
+  check(def.lock_scale == true, "Factory default lock_scale=true");
+  check(def.lock_rotation == true, "Factory default lock_rotation=true");
+  check(def.stabilization_preset == StabilizationPreset::HardLock, "Factory default preset=HardLock");
+  check(def.smoothing_algorithm == SmoothingAlgorithm::None, "Factory default smoothing_algorithm=None");
+  check(near(def.position_smoothing, 0.0f, 1e-6f), "Factory default position_smoothing=0");
+  check(near(def.scale_smoothing, 0.0f, 1e-6f), "Factory default scale_smoothing=0");
+  check(near(def.rotation_smoothing, 0.0f, 1e-6f), "Factory default rotation_smoothing=0");
+  check(def.landmark_count == 126, "Factory default landmark_count=126");
+  check(def.stabilization_geometry == StabilizationGeometry::ExtendedRigid, "Factory default geometry=ExtendedRigid");
+  check(def.geometry_backend == GeometryBackend::GpuCompute, "Factory default geometry_backend=GpuCompute");
+  check(def.geometry_auto_fallback == true, "Factory default geometry_auto_fallback=true");
+
+  // Unchanged defaults preserved
+  check(near(def.zoom, 1.0f, 1e-6f), "Factory default zoom=1.0");
+  check(near(def.target_x, 0.5f, 1e-6f) && near(def.target_y, 0.5f, 1e-6f), "Factory default target=0.5/0.5");
+  check(def.edge_handling == EdgeHandling::Transparent, "Factory default edge=Transparent");
+  check(def.mirror_horizontal == false, "Factory default mirror=false");
+  check(near(def.fx_reshape_strength, 1.0f, 1e-6f), "Factory default fx_reshape_strength=1.0");
+  check(near(def.beauty_master_strength, 1.0f, 1e-6f), "Factory default beauty_master_strength=1.0");
+  check(near(def.beauty_detail_preservation, 1.0f, 1e-6f), "Factory default beauty_detail_preservation=1.0");
+
+  // Hard Lock applies zero intentional smoothing
+  {
+    FilterSettings hl = def;
+    apply_stabilization_preset(hl, StabilizationPreset::HardLock);
+    check(hl.smoothing_algorithm == SmoothingAlgorithm::None &&
+              near(hl.position_smoothing, 0.0f, 1e-6f) &&
+              near(hl.scale_smoothing, 0.0f, 1e-6f) &&
+              near(hl.rotation_smoothing, 0.0f, 1e-6f),
+          "HardLock preset has zero smoothing");
+    MotionController mc;
+    const MotionOutput m1 = mc.update(1, 0, 1920, 1080, true, {500.0f, 300.0f}, 1.25f, 0.15f, hl);
+    const MotionOutput m2 = mc.update(1, 16666667LL, 1920, 1080, true, {620.0f, 340.0f}, 1.35f, 0.25f, hl);
+    (void)m1;
+    check(near(m2.anchor_px.x, 620.0f, 1e-3f) && near(m2.anchor_px.y, 340.0f, 1e-3f) &&
+              near(m2.scale_correction, 1.35f, 1e-3f) && near(m2.theta_rad, 0.25f, 1e-3f),
+          "HardLock default executes zero motion smoothing");
+  }
+
+  // Registry uniqueness & coverage
+  const auto descs = all_setting_descriptors();
+  check(descs.size() == 96, "Registry covers all 96 configurable properties");
+  for (size_t i = 0; i < descs.size(); ++i) {
+    check(!descs[i].key.empty() && !descs[i].reset_button_id.empty(), "Descriptor non-empty");
+    for (size_t j = i + 1; j < descs.size(); ++j) {
+      check(descs[i].key != descs[j].key, "Unique setting key");
+      check(descs[i].reset_button_id != descs[j].reset_button_id, "Unique reset button id");
+    }
+  }
+
+  auto make_non_default = []() {
+    FilterSettings s{};
+    s.maxine_root = "C:/CustomMaxine";
+    s.enabled = false;
+    s.lock_position = false;
+    s.lock_scale = false;
+    s.lock_rotation = false;
+    apply_stabilization_preset(s, StabilizationPreset::BalancedLock);
+    s.adaptive_min_cutoff_hz = 4.5f;
+    s.adaptive_beta = 9.0f;
+    s.smooth_response_ms = 450;
+    s.deadzone = 0.03f;
+    s.scale_reference = ScaleReference::CustomFaceSize;
+    s.target_face_height = 0.45f;
+    s.scale_min_correction = 0.7f;
+    s.scale_max_correction = 2.2f;
+    s.rotation_reference = RotationReference::CaptureCurrent;
+    s.rotation_strength = 0.6f;
+    s.rotation_max_degrees = 25.0f;
+    s.zoom = 1.8f;
+    s.target_x = 0.35f;
+    s.target_y = 0.40f;
+    s.mirror_horizontal = true;
+    s.edge_handling = EdgeHandling::Black;
+    s.output_resolution = OutputResolutionPreset::P1080;
+    s.output_width = 1280;
+    s.output_height = 720;
+    s.fx_reshape_enabled = true;
+    apply_reshaping_preset(s, ReshapingPreset::Enhanced);
+    s.fx_reshape_strength = 0.65f;
+    s.fx_eye_independent = true;
+    s.fx_eye_left_size = 0.25f;
+    s.fx_eye_right_size = -0.15f;
+    s.fx_eye_vertical = 0.20f;
+    s.fx_lower_face_width = -0.25f;
+    s.fx_jaw_shape = 0.20f;
+    s.fx_cheekbone_width = 0.15f;
+    s.fx_reshape_preset = ReshapingPreset::Custom;
+    s.beauty_enabled = true;
+    apply_beauty_preset(s, BeautyPreset::Studio);
+    s.beauty_quality = BeautyQuality::High;
+    s.beauty_filter_algorithm = BeautyFilterAlgorithm::GuidedFilter;
+    s.beauty_master_strength = 0.70f;
+    s.beauty_skin_warmth = 0.20f;
+    s.beauty_skin_saturation = -0.15f;
+    s.beauty_teeth_whitening = 0.30f;
+    s.beauty_preset = BeautyPreset::Custom;
+    s.tracking_anchor = TrackingAnchor::NoseBridge;
+    s.detection_resolution = 960;
+    s.detection_interval = 3;
+    s.landmark_count = 68;
+    s.stabilization_geometry = StabilizationGeometry::Rigid10;
+    s.temporal_optimization = true;
+    s.lost_face_hold_ms = 1200;
+    s.lost_face_action = LostFaceAction::HoldForever;
+    s.lost_face_return_ms = 600;
+    s.geometry_backend = GeometryBackend::CpuCompatibility;
+    s.geometry_auto_fallback = false;
+    s.facial_mask_backend = FacialMaskBackend::AnalyticalGpu;
+    s.deformation_backend = DeformationBackend::GpuDisplacementMap;
+    s.multi_person = true;
+    s.target_selection = TargetSelection::LargestFace;
+    s.max_tracked_people = 6;
+    s.diagnostic_mode = DiagnosticMode::LandmarkOverlay;
+    s.debug_overlay = true;
+    s.performance_logging = true;
+    s.diagnostic_csv_export = true;
+    return s;
+  };
+
+  // Individual reset tests for ALL 96 registered properties
+  for (const auto& d : descs) {
+    FilterSettings s = make_non_default();
+    std::vector<std::string_view> modified;
+    check(reset_setting(s, d.key, &modified), std::string("reset_setting succeeds for ") + std::string(d.key));
+
+    // Target property equals factory default
+    switch (d.value_type) {
+      case SettingValueType::Bool:
+        check(get_setting_bool(s, d.key) == get_setting_bool(def, d.key),
+              std::string("Individual reset bool ") + std::string(d.key));
+        break;
+      case SettingValueType::Int:
+        check(get_setting_int(s, d.key) == get_setting_int(def, d.key),
+              std::string("Individual reset int ") + std::string(d.key));
+        break;
+      case SettingValueType::FloatPct:
+      case SettingValueType::FloatRaw:
+        check(std::abs(get_setting_double(s, d.key) - get_setting_double(def, d.key)) < 1e-3,
+              std::string("Individual reset float ") + std::string(d.key));
+        break;
+      case SettingValueType::String:
+        check(get_setting_string(s, d.key) == get_setting_string(def, d.key),
+              std::string("Individual reset string ") + std::string(d.key));
+        break;
+    }
+
+    // Unrelated properties remain unchanged (unless same preset domain when resetting preset selector)
+    if (!d.is_preset_selector) {
+      if (d.key != "zoom") check(near(s.zoom, 1.8f, 1e-4f), "Unrelated zoom preserved");
+      if (d.key != "fx_eye_size" && d.group != SettingGroup::FacialReshaping) {
+        check(near(s.fx_eye_size, 0.35f, 1e-4f), "Unrelated fx_eye_size preserved");
+      }
+      if (d.key != "beauty_skin_smoothing") {
+        check(near(s.beauty_skin_smoothing, 0.45f, 1e-4f), "Unrelated beauty_skin_smoothing preserved");
+      }
+      if (d.key != "landmark_count") check(s.landmark_count == 68, "Unrelated landmark_count preserved");
+    }
+  }
+
+  // Preset bookkeeping: resetting 1 Studio slider -> Custom without resetting other Studio sliders
+  {
+    FilterSettings s = def;
+    s.beauty_enabled = true;
+    apply_beauty_preset(s, BeautyPreset::Studio);
+    check(s.beauty_preset == BeautyPreset::Studio, "Studio applied");
+    check(reset_setting(s, "beauty_skin_smoothing"), "Reset only beauty_skin_smoothing");
+    check(near(s.beauty_skin_smoothing, 0.0f, 1e-4f), "Skin smoothing reset to 0");
+    check(near(s.beauty_under_eye, 0.30f, 1e-4f), "Other Studio slider beauty_under_eye preserved");
+    check(s.beauty_preset == BeautyPreset::Custom, "Beauty preset became Custom");
+  }
+
+  // Preset resets restore preset + all preset-owned parameters
+  {
+    FilterSettings s = make_non_default();
+    check(reset_setting(s, "stabilization_preset"), "Reset stabilization_preset");
+    check(s.stabilization_preset == StabilizationPreset::HardLock &&
+              s.smoothing_algorithm == SmoothingAlgorithm::None &&
+              near(s.position_smoothing, 0.0f, 1e-6f),
+          "Stabilization preset reset restores HardLock & 0% smoothing");
+    check(s.landmark_count == 68, "Stabilization preset reset preserves landmark_count");
+
+    check(reset_setting(s, "fx_reshape_preset"), "Reset fx_reshape_preset");
+    check(s.fx_reshape_preset == ReshapingPreset::Neutral &&
+              near(s.fx_eye_size, 0.0f, 1e-6f) &&
+              near(s.fx_nose_width, 0.0f, 1e-6f),
+          "Reshaping preset reset restores Neutral & 0% sliders");
+    check(near(s.fx_reshape_strength, 0.65f, 1e-4f), "Reshaping preset reset preserves master strength");
+
+    check(reset_setting(s, "beauty_preset"), "Reset beauty_preset");
+    check(s.beauty_preset == BeautyPreset::Neutral &&
+              near(s.beauty_skin_smoothing, 0.0f, 1e-6f) &&
+              near(s.beauty_detail_preservation, 1.0f, 1e-6f),
+          "Beauty preset reset restores Neutral & default texture");
+    check(near(s.beauty_master_strength, 0.70f, 1e-4f), "Beauty preset reset preserves master strength");
+  }
+
+  // Group resets (all 9 groups)
+  for (const auto& g : all_group_reset_descriptors()) {
+    FilterSettings s = make_non_default();
+    // Explicitly test disabled-group reset for FX & Beauty
+    if (g.group == SettingGroup::FacialReshaping) s.fx_reshape_enabled = false;
+    if (g.group == SettingGroup::Beauty) s.beauty_enabled = false;
+    check(reset_group(s, g.group), "reset_group succeeds");
+    for (const auto& d : descs) {
+      if (d.group == g.group) {
+        check(get_setting_string(s, d.key) == get_setting_string(def, d.key) &&
+                  get_setting_bool(s, d.key) == get_setting_bool(def, d.key) &&
+                  get_setting_int(s, d.key) == get_setting_int(def, d.key) &&
+                  std::abs(get_setting_double(s, d.key) - get_setting_double(def, d.key)) < 1e-3,
+              std::string("Group reset restored ") + std::string(d.key));
+      } else {
+        if (d.key == "zoom" && g.group != SettingGroup::Framing) {
+          check(near(s.zoom, 1.8f, 1e-4f), "Group reset preserves unrelated Framing zoom");
+        }
+        if (d.key == "landmark_count" && g.group != SettingGroup::TrackingAndAI) {
+          check(s.landmark_count == 68, "Group reset preserves unrelated Tracking landmark_count");
+        }
+      }
+    }
+  }
+
+  // Subgroup resets (all 12 subgroups)
+  for (const auto& sg : all_subgroup_reset_descriptors()) {
+    FilterSettings s = make_non_default();
+    check(reset_subgroup(s, sg.subgroup), "reset_subgroup succeeds");
+    for (const auto& d : descs) {
+      if (d.subgroup == sg.subgroup) {
+        check(get_setting_string(s, d.key) == get_setting_string(def, d.key) &&
+                  get_setting_bool(s, d.key) == get_setting_bool(def, d.key) &&
+                  get_setting_int(s, d.key) == get_setting_int(def, d.key) &&
+                  std::abs(get_setting_double(s, d.key) - get_setting_double(def, d.key)) < 1e-3,
+              std::string("Subgroup reset restored ") + std::string(d.key));
+      }
+    }
+    if (sg.subgroup == SettingSubgroup::BeautySkinTexture) {
+      check(near(s.beauty_skin_brightness, 0.05f, 1e-4f) || near(s.beauty_skin_warmth, 0.20f, 1e-4f),
+            "Skin Texture subgroup reset preserves Skin Tone settings");
+    }
+  }
+
+  // Level 4: Complete reset
+  {
+    FilterSettings s = make_non_default();
+    reset_all_settings(s);
+    for (const auto& d : descs) {
+      check(get_setting_string(s, d.key) == get_setting_string(def, d.key) &&
+                get_setting_bool(s, d.key) == get_setting_bool(def, d.key) &&
+                get_setting_int(s, d.key) == get_setting_int(def, d.key) &&
+                std::abs(get_setting_double(s, d.key) - get_setting_double(def, d.key)) < 1e-3,
+            std::string("reset_all_settings restored ") + std::string(d.key));
+    }
+  }
+
+  // Backward compatibility: explicit legacy values preserved
+  {
+    FilterSettings legacy{};
+    legacy.landmark_count = 68;
+    legacy.stabilization_geometry = parse_stabilization_geometry("rigid_10");
+    legacy.stabilization_preset = parse_stabilization_preset("balanced_lock");
+    legacy.lock_scale = false;
+    legacy.lock_rotation = false;
+    legacy.geometry_backend = parse_geometry_backend("cpu");
+    sanitize_settings(legacy);
+    check(legacy.landmark_count == 68 &&
+              legacy.stabilization_geometry == StabilizationGeometry::Rigid10 &&
+              legacy.stabilization_preset == StabilizationPreset::BalancedLock &&
+              legacy.lock_scale == false && legacy.lock_rotation == false &&
+              legacy.geometry_backend == GeometryBackend::CpuCompatibility,
+          "Legacy explicit config values preserved");
+    check(reset_setting(legacy, "landmark_count") && legacy.landmark_count == 126,
+          "Resetting legacy landmark_count uses new 126-pt default");
+    check(reset_setting(legacy, "stabilization_geometry") &&
+              legacy.stabilization_geometry == StabilizationGeometry::ExtendedRigid,
+          "Resetting legacy geometry uses new ExtendedRigid default");
+  }
+
+  // Default-state & tooltip formatting helpers for compact UI icon states
+  {
+    FilterSettings s = def;
+    for (const auto& d : descs) {
+      check(is_setting_at_default(s, d.key),
+            std::string("is_setting_at_default true at factory default for ") + std::string(d.key));
+      check(!format_setting_default_value(d.key).empty(),
+            std::string("format_setting_default_value non-empty for ") + std::string(d.key));
+    }
+    for (const auto& g : all_group_reset_descriptors()) {
+      check(is_group_at_default(s, g.group), "is_group_at_default true at factory default");
+    }
+    for (const auto& sg : all_subgroup_reset_descriptors()) {
+      check(is_subgroup_at_default(s, sg.subgroup), "is_subgroup_at_default true at factory default");
+    }
+
+    s.fx_eye_size = 0.25f;
+    s.fx_reshape_preset = ReshapingPreset::Custom;
+    check(!is_setting_at_default(s, "fx_eye_size"), "Modified fx_eye_size detected");
+    check(!is_setting_at_default(s, "fx_reshape_preset"), "Preset selector detects modified parameter set");
+    check(!is_subgroup_at_default(s, SettingSubgroup::FxEyes), "FxEyes subgroup detected as modified");
+    check(!is_group_at_default(s, SettingGroup::FacialReshaping), "FacialReshaping group detected as modified");
+    check(is_group_at_default(s, SettingGroup::Beauty), "Beauty group still at default");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1436,6 +1743,7 @@ int main() {
   test_fx0_to_fx3_infrastructure_and_math();
   test_fx4_and_fx5_infrastructure_and_math();
   test_gpu_backend_settings_and_defaults();
+  test_factory_defaults_and_reset_system();
 
   if (g_failures > 0) {
     std::cerr << "FAILED: " << g_failures << " check(s) failed.\n";

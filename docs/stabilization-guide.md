@@ -41,8 +41,8 @@ This guide explains how to choose a preset and fine-tune **Position**, **Scale**
 
 The **Landmark Model** (`68 points` vs `126 points`) controls how many facial points the NVIDIA Maxine AI detector outputs, whereas **Stabilization Geometry** controls which of those points drive the pose-aware 3D stabilization fit:
 
-- **`Rigid (10 points)` (Default):** Uses only the 10 rigid eye-corner, nose-bridge, and nostril landmarks. Immune to speech, smiling, and blinking, with ~1–4 µs CPU geometry cost.
-- **`Extended Rigid (17 points)`:** Adds subnasale and lower-eyelid rim landmarks. In synthetic and real-image benchmarks, this reduces raw stationary position/scale jitter by ~28–30% over `Rigid (10 points)` while maintaining expression immunity and pose-invariance.
+- **`Extended Rigid (17 points)` (Factory Default):** Adds subnasale and lower-eyelid rim landmarks to the 10-point rigid core. In synthetic and real-image benchmarks, this reduces raw stationary position/scale jitter by ~28–30% over `Rigid (10 points)` while maintaining expression immunity and pose-invariance.
+- **`Rigid (10 points)`:** Uses only the 10 rigid eye-corner, nose-bridge, and nostril landmarks. Immune to speech, smiling, and blinking, with ~1–4 µs CPU geometry cost.
 - **`Adaptive Full Face`:** Uses all 68 mapped landmarks with region-normalized budgets, per-landmark confidence, pose-visibility attenuation, dynamic speech/blink attenuation, and IRLS Huber weighting. Useful when partial facial occlusion occurs, while keeping speech/blink drift under ~0.12 px.
 - **`Full Face (Experimental)`:** Equal base weights across all 68 mapped landmarks for benchmarking. Shows the lowest stationary noise on a still face but shifts ~4.4 px and ~2.2% scale during speech/blinking; not recommended for live streaming.
 

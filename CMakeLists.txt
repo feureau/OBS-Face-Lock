@@ -28,6 +28,8 @@ endif()
 add_library(obs_face_lock_core STATIC
   src/filter/settings.hpp
   src/filter/settings.cpp
+  src/filter/settings-registry.hpp
+  src/filter/settings-registry.cpp
   src/tracking/types.hpp
   src/tracking/tracking-frame.hpp
   src/tracking/landmark-mapping.hpp
@@ -117,6 +119,13 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
   if(ENABLE_QT)
     find_package(Qt6 COMPONENTS Widgets Core)
     target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE Qt6::Core Qt6::Widgets)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE FACE_LOCK_ENABLE_QT_COMPACT_UI=1)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+      src/ui/reset-icon.hpp
+      src/ui/reset-icon.cpp
+      src/ui/compact-reset-layout.hpp
+      src/ui/compact-reset-layout.cpp
+    )
     target_compile_options(
       ${CMAKE_PROJECT_NAME}
       PRIVATE $<$<C_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
@@ -197,5 +206,37 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
       target_compile_options(obs_face_lock_gpu_test PRIVATE /W4 /permissive- /EHsc)
     endif()
     add_test(NAME obs_face_lock_gpu_integration COMMAND obs_face_lock_gpu_test)
+  endif()
+
+  if(ENABLE_QT)
+    add_executable(obs_face_lock_ui_tests
+      tests/test_compact_reset_ui.cpp
+      src/ui/properties.hpp
+      src/ui/properties.cpp
+      src/ui/reset-icon.hpp
+      src/ui/reset-icon.cpp
+      src/ui/compact-reset-layout.hpp
+      src/ui/compact-reset-layout.cpp
+    )
+    target_link_libraries(obs_face_lock_ui_tests PRIVATE OBS::libobs obs_face_lock_core Qt6::Core Qt6::Widgets)
+    target_compile_definitions(obs_face_lock_ui_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN FACE_LOCK_ENABLE_QT_COMPACT_UI=1)
+    target_compile_features(obs_face_lock_ui_tests PRIVATE cxx_std_20)
+    set_target_properties(obs_face_lock_ui_tests PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF
+    )
+    if(MSVC)
+      target_compile_options(obs_face_lock_ui_tests PRIVATE /W4 /permissive- /EHsc)
+    endif()
+    add_test(NAME obs_face_lock_ui_tests COMMAND obs_face_lock_ui_tests)
+    if(WIN32)
+      set_tests_properties(obs_face_lock_ui_tests PROPERTIES
+        ENVIRONMENT_MODIFICATION
+          "QT_QPA_PLATFORM=set:minimal;QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins;PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:OBS::libobs>;PATH=path_list_prepend:${CMAKE_CURRENT_SOURCE_DIR}/.deps/obs-deps-2025-07-11-x64/bin"
+      )
+    else()
+      set_tests_properties(obs_face_lock_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
   endif()
 endif()

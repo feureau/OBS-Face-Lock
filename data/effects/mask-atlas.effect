@@ -1,7 +1,6 @@
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform texture2d gpu_params;
-uniform float use_gpu_params;
 uniform float4 step_uv; // (1/w, 1/h, 0, 0)
 
 uniform float4 b_roi_px;
@@ -61,27 +60,15 @@ float EllipseMask(float2 p, float4 cr, float2 u, float2 v, float feather_start)
 	return 1.0 - smoothstep(feather_start, 1.0, r);
 }
 
-float4 PSMaskAtlasGenerate(VertData v_in) : TARGET
+float4 EvalMaskAtlas(
+	float2 uv,
+	float4 roi_px, float4 face_cr, float4 face_uv,
+	float4 ex_reye_cr, float4 ex_reye_ax, float4 ex_leye_cr, float4 ex_leye_ax,
+	float4 ex_rbrow_cr, float4 ex_lbrow_cr, float4 ex_mouth_cr, float4 ex_nostr_cr,
+	float4 ue_r_cr, float4 ue_l_cr, float4 eb_r_cr, float4 eb_l_cr,
+	float4 teeth_cr, float4 teeth_st)
 {
-	float4 roi_px      = (use_gpu_params > 0.5) ? LoadGpuParam(28.0) : b_roi_px;
-	float4 face_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(29.0) : b_face_cr;
-	float4 face_uv     = (use_gpu_params > 0.5) ? LoadGpuParam(30.0) : b_face_uv;
-	float4 ex_reye_cr  = (use_gpu_params > 0.5) ? LoadGpuParam(34.0) : b_ex_reye_cr;
-	float4 ex_reye_ax  = (use_gpu_params > 0.5) ? LoadGpuParam(35.0) : b_ex_reye_ax;
-	float4 ex_leye_cr  = (use_gpu_params > 0.5) ? LoadGpuParam(36.0) : b_ex_leye_cr;
-	float4 ex_leye_ax  = (use_gpu_params > 0.5) ? LoadGpuParam(37.0) : b_ex_leye_ax;
-	float4 ex_rbrow_cr = (use_gpu_params > 0.5) ? LoadGpuParam(38.0) : b_ex_rbrow_cr;
-	float4 ex_lbrow_cr = (use_gpu_params > 0.5) ? LoadGpuParam(39.0) : b_ex_lbrow_cr;
-	float4 ex_mouth_cr = (use_gpu_params > 0.5) ? LoadGpuParam(40.0) : b_ex_mouth_cr;
-	float4 ex_nostr_cr = (use_gpu_params > 0.5) ? LoadGpuParam(41.0) : b_ex_nostr_cr;
-	float4 ue_r_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(42.0) : b_ue_r_cr;
-	float4 ue_l_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(43.0) : b_ue_l_cr;
-	float4 eb_r_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(44.0) : b_eb_r_cr;
-	float4 eb_l_cr     = (use_gpu_params > 0.5) ? LoadGpuParam(45.0) : b_eb_l_cr;
-	float4 teeth_cr    = (use_gpu_params > 0.5) ? LoadGpuParam(46.0) : b_teeth_cr;
-	float4 teeth_st    = (use_gpu_params > 0.5) ? LoadGpuParam(47.0) : b_teeth_st;
-
-	float2 p = roi_px.xy + v_in.uv * roi_px.zw;
+	float2 p = roi_px.xy + uv * roi_px.zw;
 	float2 fu = face_uv.xy;
 	float2 fv = face_uv.zw;
 	float2 re_u = ex_reye_ax.xy;
@@ -114,6 +101,28 @@ float4 PSMaskAtlasGenerate(VertData v_in) : TARGET
 	return float4(skin_m, ue_m, eb_m, teeth_m);
 }
 
+float4 PSMaskAtlasGenerate(VertData v_in) : TARGET
+{
+	return EvalMaskAtlas(
+		v_in.uv,
+		b_roi_px, b_face_cr, b_face_uv,
+		b_ex_reye_cr, b_ex_reye_ax, b_ex_leye_cr, b_ex_leye_ax,
+		b_ex_rbrow_cr, b_ex_lbrow_cr, b_ex_mouth_cr, b_ex_nostr_cr,
+		b_ue_r_cr, b_ue_l_cr, b_eb_r_cr, b_eb_l_cr,
+		b_teeth_cr, b_teeth_st);
+}
+
+float4 PSMaskAtlasGenerateGpu(VertData v_in) : TARGET
+{
+	return EvalMaskAtlas(
+		v_in.uv,
+		LoadGpuParam(28.0), LoadGpuParam(29.0), LoadGpuParam(30.0),
+		LoadGpuParam(34.0), LoadGpuParam(35.0), LoadGpuParam(36.0), LoadGpuParam(37.0),
+		LoadGpuParam(38.0), LoadGpuParam(39.0), LoadGpuParam(40.0), LoadGpuParam(41.0),
+		LoadGpuParam(42.0), LoadGpuParam(43.0), LoadGpuParam(44.0), LoadGpuParam(45.0),
+		LoadGpuParam(46.0), LoadGpuParam(47.0));
+}
+
 float4 PSMaskAtlasFeatherH(VertData v_in) : TARGET
 {
 	float dx = step_uv.x;
@@ -142,6 +151,15 @@ technique MaskAtlasGenerate
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSMaskAtlasGenerate(v_in);
+	}
+}
+
+technique MaskAtlasGenerateGpu
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMaskAtlasGenerateGpu(v_in);
 	}
 }
 

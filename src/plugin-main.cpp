@@ -17,6 +17,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 #include "filter/face-lock-filter.hpp"
+#ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
+#include "ui/compact-reset-layout.hpp"
+#endif
 
 #include <obs-module.h>
 #include <plugin-support.h>
@@ -29,10 +32,16 @@ static obs_source_info g_face_lock_filter_info{};
 bool obs_module_load(void) {
   g_face_lock_filter_info = face_lock::create_face_lock_filter_info();
   obs_register_source(&g_face_lock_filter_info);
+#ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
+  face_lock::install_compact_reset_adapter();
+#endif
   obs_log(LOG_INFO, "plugin loaded successfully (version %s)", PLUGIN_VERSION);
   return true;
 }
 
 void obs_module_unload(void) {
+#ifdef FACE_LOCK_ENABLE_QT_COMPACT_UI
+  face_lock::uninstall_compact_reset_adapter();
+#endif
   obs_log(LOG_INFO, "plugin unloaded");
 }

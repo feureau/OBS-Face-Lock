@@ -104,7 +104,7 @@ void sanitize_settings(FilterSettings& s) {
   }
   s.detection_interval = sanitize_int(s.detection_interval, 1, 30);
   if (s.landmark_count != 68 && s.landmark_count != 126) {
-    s.landmark_count = 68;
+    s.landmark_count = FilterSettings{}.landmark_count;
   }
 
   s.lost_face_hold_ms = sanitize_int(s.lost_face_hold_ms, 0, 10000);
@@ -262,7 +262,7 @@ const char* to_string(StabilizationGeometry v) {
     case StabilizationGeometry::AdaptiveFullFace: return "adaptive_full_face";
     case StabilizationGeometry::FullFaceExperimental: return "full_face_experimental";
   }
-  return "rigid_10";
+  return "extended_rigid";
 }
 
 const char* to_string(ReshapingPreset v) {
@@ -419,10 +419,11 @@ StabilizationPreset parse_stabilization_preset(std::string_view str) {
 }
 
 StabilizationGeometry parse_stabilization_geometry(std::string_view str) {
+  if (str == "rigid_10") return StabilizationGeometry::Rigid10;
   if (str == "extended_rigid") return StabilizationGeometry::ExtendedRigid;
   if (str == "adaptive_full_face") return StabilizationGeometry::AdaptiveFullFace;
   if (str == "full_face_experimental") return StabilizationGeometry::FullFaceExperimental;
-  return StabilizationGeometry::Rigid10;
+  return FilterSettings{}.stabilization_geometry;
 }
 
 ReshapingPreset parse_reshaping_preset(std::string_view str) {

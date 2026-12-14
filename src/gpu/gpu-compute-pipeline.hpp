@@ -18,13 +18,13 @@ struct alignas(16) GpuFrameConfig {
   uint32_t out_h = 0;
 
   uint32_t raw_landmark_count = 0;
-  uint32_t geometry_mode = 0;
+  uint32_t geometry_mode = static_cast<uint32_t>(StabilizationGeometry::ExtendedRigid);
   uint32_t tracking_anchor = 0;
   uint32_t reset_flags = 0; // bit0: full_reset, bit1: recalibrate, bit2: pose_valid, bit3: sample_valid
 
   uint32_t lock_position = 1;
-  uint32_t lock_scale = 0;
-  uint32_t lock_rotation = 0;
+  uint32_t lock_scale = 1;
+  uint32_t lock_rotation = 1;
   uint32_t mirror_horizontal = 0;
 
   uint32_t tracking_mode = 0;

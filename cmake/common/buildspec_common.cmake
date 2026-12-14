@@ -183,11 +183,29 @@ function(_check_dependencies)
       list(GET download_status 0 error_code)
       list(GET download_status 1 error_message)
       if(error_code GREATER 0)
-        message(STATUS "Downloading ${url} - Failure")
-        message(FATAL_ERROR "Unable to download ${url}, failed with error: ${error_message}")
         file(REMOVE "${dependencies_dir}/${file}")
+        message(STATUS "Downloading ${url} - Failure")
+        message(
+          FATAL_ERROR
+          "Unable to download ${url}, failed with error: ${error_message}\n"
+          "For offline installation, download:\n"
+          "  URL: ${url}\n"
+          "  Expected SHA-256: ${hash}\n"
+          "  Save to: ${dependencies_dir}/${file}"
+        )
       else()
         message(STATUS "Downloading ${url} - done")
+      endif()
+    else()
+      file(SHA256 "${dependencies_dir}/${file}" _local_hash)
+      if(NOT _local_hash STREQUAL "${hash}")
+        message(
+          FATAL_ERROR
+          "Checksum mismatch for local dependency archive ${dependencies_dir}/${file}\n"
+          "  Expected SHA-256: ${hash}\n"
+          "  Actual SHA-256:   ${_local_hash}\n"
+          "Delete the corrupt/outdated file and re-download from ${url}"
+        )
       endif()
     endif()
 
