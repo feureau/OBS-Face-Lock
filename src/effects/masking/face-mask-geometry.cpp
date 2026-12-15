@@ -37,7 +37,10 @@ void FaceMaskTracker::reset() {
   last_valid_ = {};
 }
 
-BeautyMaskParams FaceMaskTracker::update(const FaceTrackingFrame& tracking, const FrameTiming& timing) {
+BeautyMaskParams FaceMaskTracker::update(const FaceTrackingFrame& tracking,
+                                         const FrameTiming& timing,
+                                         float mask_width,
+                                         float mask_top) {
   const TrackedFace* face = tracking.primary_face();
   if (!face || !face->landmarks_valid || !face->semantic.contour.valid || !face->semantic.nose.valid) {
     const float a = lpf_alpha(6.0f, timing.dt_sec);
@@ -76,13 +79,15 @@ BeautyMaskParams FaceMaskTracker::update(const FaceTrackingFrame& tracking, cons
                                   contour.points[15].y - contour.points[1].y);
   const float lower_h = std::hypot(contour.chin.x - nose.bridge_top.x,
                                    contour.chin.y - nose.bridge_top.y);
-  // Conservative forehead extrapolation (0.48 * lower_h above bridge_top) to avoid hair contamination
-  const Vec2 forehead_top{nose.bridge_top.x - v_axis.x * (0.48f * lower_h),
-                          nose.bridge_top.y - v_axis.y * (0.48f * lower_h)};
+  const float top_scale = 1.0f + std::clamp(mask_top, -0.50f, 0.50f);
+  const float width_scale = 1.0f + std::clamp(mask_width, -0.50f, 0.50f);
+  // Conservative forehead extrapolation (0.48 * top_scale * lower_h above bridge_top)
+  const Vec2 forehead_top{nose.bridge_top.x - v_axis.x * (0.48f * top_scale * lower_h),
+                          nose.bridge_top.y - v_axis.y * (0.48f * top_scale * lower_h)};
   const Vec2 face_center{0.5f * (forehead_top.x + contour.chin.x),
                          0.5f * (forehead_top.y + contour.chin.y)};
-  const float raw_rx = std::max(0.50f * face_w, 12.0f);
-  const float raw_ry = std::max(0.52f * (lower_h * 1.48f), 14.0f);
+  const float raw_rx = std::max(0.50f * face_w * width_scale, 12.0f);
+  const float raw_ry = std::max(0.52f * (lower_h * (1.0f + 0.48f * top_scale)), 14.0f);
 
   if (!initialized_) {
     smooth_rx_ = raw_rx;
@@ -97,7 +102,7 @@ BeautyMaskParams FaceMaskTracker::update(const FaceTrackingFrame& tracking, cons
   }
 
   const float abs_yaw_deg = std::abs(face->geometry.yaw_rad) * (180.0f / kPi);
-  const float pose_vis = 1.0f - 0.65f * std::clamp((abs_yaw_deg - 40.0f) / 35.0f, 0.0f, 1.0f);
+  const float pose_vis = 1.0f - 0.35f * std::clamp((abs_yaw_deg - 65.0f) / 25.0f, 0.0f, 1.0f);
   const float conf = std::clamp((face->tracking_confidence - 0.10f) / 0.45f, 0.0f, 1.0f) * smooth_fade_;
 
   BeautyMaskParams out{};
@@ -126,11 +131,11 @@ BeautyMaskParams FaceMaskTracker::update(const FaceTrackingFrame& tracking, cons
     const Vec2 ev{-ey, ex};
     excl = make_ellipse(eye.center, eu, ev, 0.80f * eye.width_px, 0.52f * eye.width_px, 1.0f);
     // Under-eye sits below the lower eyelid, avoiding eyelashes and eye opening
-    const Vec2 under_c{eye.center.x + ev.x * (0.42f * eye.width_px),
-                       eye.center.y + ev.y * (0.42f * eye.width_px)};
-    under = make_ellipse(under_c, eu, ev, 0.72f * eye.width_px, 0.30f * eye.width_px, 1.0f);
+    const Vec2 under_c{eye.center.x + ev.x * (0.56f * eye.width_px),
+                       eye.center.y + ev.y * (0.56f * eye.width_px)};
+    under = make_ellipse(under_c, eu, ev, 0.78f * eye.width_px, 0.34f * eye.width_px, 1.0f);
     // Conservative inner eye region for subtle sclera brightening
-    bright = make_ellipse(eye.center, eu, ev, 0.42f * eye.width_px, 0.20f * eye.width_px, 1.0f);
+    bright = make_ellipse(eye.center, eu, ev, 0.58f * eye.width_px, 0.28f * eye.width_px, 1.0f);
   };
   populate_eye(sem.right_eye, out.right_eye, out.right_under_eye, out.right_eye_bright);
   populate_eye(sem.left_eye, out.left_eye, out.left_under_eye, out.left_eye_bright);
@@ -155,26 +160,56 @@ BeautyMaskParams FaceMaskTracker::update(const FaceTrackingFrame& tracking, cons
     out.mouth = make_ellipse(sem.mouth.center, u_axis, v_axis,
                              0.60f * sem.mouth.width_px,
                              std::max(0.68f * sem.mouth.height_px, 0.24f * sem.mouth.width_px), 1.0f);
-    if (sem.mouth.openness_ratio > 0.14f) {
+    if (sem.mouth.openness_ratio > 0.12f) {
       const Vec2 inner_c{0.5f * (sem.mouth.upper_lip_center.x + sem.mouth.lower_lip_center.x),
                          0.5f * (sem.mouth.upper_lip_center.y + sem.mouth.lower_lip_center.y)};
       const float inner_h = std::hypot(sem.mouth.lower_lip_center.x - sem.mouth.upper_lip_center.x,
                                        sem.mouth.lower_lip_center.y - sem.mouth.upper_lip_center.y);
-      const float open_w = std::clamp((sem.mouth.openness_ratio - 0.14f) / 0.14f, 0.0f, 1.0f);
+      const float open_w = std::clamp((sem.mouth.openness_ratio - 0.12f) / 0.10f, 0.0f, 1.0f);
       out.teeth_region = make_ellipse(inner_c, u_axis, v_axis,
-                                      0.38f * sem.mouth.width_px,
-                                      std::max(0.45f * inner_h, 2.5f), open_w);
+                                      0.42f * sem.mouth.width_px,
+                                      std::max(0.55f * inner_h, 3.5f), open_w);
     }
   }
 
-  // Padded ROI clamped to source dimensions
+  // Landmark + forehead bounded ROI clamped to source dimensions
   if (tracking.source_width > 0 && tracking.source_height > 0) {
-    const float pad_x = smooth_rx_ * 1.18f;
-    const float pad_y = smooth_ry_ * 1.18f;
-    const float x0 = std::clamp(face_center.x - pad_x, 0.0f, static_cast<float>(tracking.source_width - 1));
-    const float y0 = std::clamp(face_center.y - pad_y, 0.0f, static_cast<float>(tracking.source_height - 1));
-    const float x1 = std::clamp(face_center.x + pad_x, x0 + 2.0f, static_cast<float>(tracking.source_width));
-    const float y1 = std::clamp(face_center.y + pad_y, y0 + 2.0f, static_cast<float>(tracking.source_height));
+    float min_x = forehead_top.x, max_x = forehead_top.x;
+    float min_y = forehead_top.y, max_y = forehead_top.y;
+    const Vec2 fh_l{forehead_top.x - u_axis.x * (0.5f * face_w),
+                    forehead_top.y - u_axis.y * (0.5f * face_w)};
+    const Vec2 fh_r{forehead_top.x + u_axis.x * (0.5f * face_w),
+                    forehead_top.y + u_axis.y * (0.5f * face_w)};
+    min_x = std::min({min_x, fh_l.x, fh_r.x});
+    max_x = std::max({max_x, fh_l.x, fh_r.x});
+    min_y = std::min({min_y, fh_l.y, fh_r.y});
+    max_y = std::max({max_y, fh_l.y, fh_r.y});
+    if (face->sample && !face->sample->landmarks_px.empty()) {
+      for (const Vec2& pt : face->sample->landmarks_px) {
+        if (std::isfinite(pt.x) && std::isfinite(pt.y)) {
+          min_x = std::min(min_x, pt.x);
+          max_x = std::max(max_x, pt.x);
+          min_y = std::min(min_y, pt.y);
+          max_y = std::max(max_y, pt.y);
+        }
+      }
+    } else {
+      for (const Vec2& pt : contour.points) {
+        min_x = std::min(min_x, pt.x);
+        max_x = std::max(max_x, pt.x);
+        min_y = std::min(min_y, pt.y);
+        max_y = std::max(max_y, pt.y);
+      }
+    }
+    const float span_x = std::max(max_x - min_x, 20.0f);
+    const float span_y = std::max(max_y - min_y, 20.0f);
+    const float pad_side = span_x * (0.35f + std::max(mask_width, 0.0f) * 0.60f);
+    const float pad_top = span_y * (0.30f + std::max(mask_top, 0.0f) * 0.65f);
+    const float pad_bot = span_y * 0.25f;
+    const float x0 = std::clamp(min_x - pad_side, 0.0f, static_cast<float>(tracking.source_width - 1));
+    const float y0 = std::clamp(min_y - pad_top, 0.0f, static_cast<float>(tracking.source_height - 1));
+    const float x1 = std::clamp(max_x + pad_side, x0 + 2.0f, static_cast<float>(tracking.source_width));
+    const float y1 = std::clamp(max_y + pad_bot, y0 + 2.0f, static_cast<float>(tracking.source_height));
     out.roi.x = static_cast<uint32_t>(std::floor(x0));
     out.roi.y = static_cast<uint32_t>(std::floor(y0));
     out.roi.width = std::max(2u, static_cast<uint32_t>(std::ceil(x1)) - out.roi.x);

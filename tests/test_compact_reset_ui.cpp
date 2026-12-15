@@ -178,7 +178,7 @@ namespace {
       else if (rid.startsWith(QStringLiteral("reset_subgroup_"))) subgroup_resets.insert(rid);
     }
 
-    REQUIRE_EQUAL(prop_resets.size(), size_t(96));
+    REQUIRE_EQUAL(prop_resets.size(), size_t(98));
     REQUIRE_EQUAL(group_resets.size(), size_t(9));
     REQUIRE_EQUAL(subgroup_resets.size(), size_t(12));
     REQUIRE(saw_reset_all);

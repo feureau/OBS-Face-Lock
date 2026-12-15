@@ -119,7 +119,12 @@ cbuffer FrameConfig : register(b0)
     float beauty_under_eye;
     float beauty_eye_brightening;
     float beauty_teeth_whitening;
+    float beauty_mask_width;
+
+    float beauty_mask_top;
     float pad0;
+    float pad1;
+    float pad2;
 };
 
 StructuredBuffer<float4> g_landmarks : register(t0);
@@ -1424,10 +1429,12 @@ void CSMain(uint3 GTid : SV_GroupThreadID)
         if (dot(gs_lm[16].xy - gs_lm[0].xy, b_u) < 0.0) b_u = -b_u;
         float fw_m = length(gs_lm[15].xy - gs_lm[1].xy);
         float lh_m = length(gs_lm[8].xy - nose_btop);
-        float2 fh_top = nose_btop - b_v * (0.48 * lh_m);
+        float top_scale = 1.0 + clamp(beauty_mask_top, -0.50, 0.50);
+        float width_scale = 1.0 + clamp(beauty_mask_width, -0.50, 0.50);
+        float2 fh_top = nose_btop - b_v * (0.48 * top_scale * lh_m);
         float2 fc_m = 0.5 * (fh_top + gs_lm[8].xy);
-        float r_rx = max(0.50 * fw_m, 12.0);
-        float r_ry = max(0.52 * (lh_m * 1.48), 14.0);
+        float r_rx = max(0.50 * fw_m * width_scale, 12.0);
+        float r_ry = max(0.52 * (lh_m * (1.0 + 0.48 * top_scale)), 14.0);
         if (g_state[19].w < 0.5) {
             g_state[23] = float4(r_rx, r_ry, 1.0, 0.0);
             g_state[19].w = 1.0;
@@ -1436,7 +1443,7 @@ void CSMain(uint3 GTid : SV_GroupThreadID)
             g_state[23].z += LpfAlphaSimple(12.0, dt_fx) * (1.0 - g_state[23].z);
         }
         float s_rx = g_state[23].x, s_ry = g_state[23].y;
-        float b_pvis = 1.0 - 0.65 * clamp((abs_yaw_fx - 40.0) / 35.0, 0.0, 1.0);
+        float b_pvis = 1.0 - 0.35 * clamp((abs_yaw_fx - 65.0) / 25.0, 0.0, 1.0);
         float b_conf = clamp((overall_conf - 0.10) / 0.45, 0.0, 1.0) * g_state[23].z;
 
         b_face_cr_out = float4(fc_m, s_rx, s_ry);
@@ -1446,15 +1453,15 @@ void CSMain(uint3 GTid : SV_GroupThreadID)
             float2 ev = float2(-reye_u.y, reye_u.x);
             b_re_cr = float4(reye_c, max(0.80 * reye_w, 2.0), max(0.52 * reye_w, 2.0));
             b_re_ax = float4(reye_u, 1.0, 0.0);
-            b_ue_r = float4(reye_c + ev * (0.42 * reye_w), max(0.72 * reye_w, 2.0), max(0.30 * reye_w, 2.0));
-            b_eb_r = float4(reye_c, max(0.42 * reye_w, 2.0), max(0.20 * reye_w, 2.0));
+            b_ue_r = float4(reye_c + ev * (0.56 * reye_w), max(0.78 * reye_w, 2.0), max(0.34 * reye_w, 2.0));
+            b_eb_r = float4(reye_c, max(0.58 * reye_w, 2.0), max(0.28 * reye_w, 2.0));
         }
         if (leye_ok) {
             float2 ev = float2(-leye_u.y, leye_u.x);
             b_le_cr = float4(leye_c, max(0.80 * leye_w, 2.0), max(0.52 * leye_w, 2.0));
             b_le_ax = float4(leye_u, 1.0, 0.0);
-            b_ue_l = float4(leye_c + ev * (0.42 * leye_w), max(0.72 * leye_w, 2.0), max(0.30 * leye_w, 2.0));
-            b_eb_l = float4(leye_c, max(0.42 * leye_w, 2.0), max(0.20 * leye_w, 2.0));
+            b_ue_l = float4(leye_c + ev * (0.56 * leye_w), max(0.78 * leye_w, 2.0), max(0.34 * leye_w, 2.0));
+            b_eb_l = float4(leye_c, max(0.58 * leye_w, 2.0), max(0.28 * leye_w, 2.0));
         }
         if (brows_ok) {
             b_rb_cr = float4(gs_lm[19].xy, max(0.62 * rbrow_w, 2.0), max(0.22 * rbrow_w, 2.0));
@@ -1463,20 +1470,40 @@ void CSMain(uint3 GTid : SV_GroupThreadID)
         b_no_cr = float4(0.5 * (nose_rw + nose_lw), max(0.58 * nose_w, 2.0), max(0.30 * nose_w, 2.0));
         if (mouth_ok2) {
             b_mo_cr = float4(mouth_c, max(0.60 * mouth_w, 2.0), max(max(0.68 * mouth_h, 0.24 * mouth_w), 2.0));
-            if (mouth_open > 0.14) {
+            if (mouth_open > 0.12) {
                 float2 ic = 0.5 * (gs_lm[62].xy + gs_lm[66].xy);
                 float ih = length(gs_lm[66].xy - gs_lm[62].xy);
-                float ow = clamp((mouth_open - 0.14) / 0.14, 0.0, 1.0);
-                b_th_cr = float4(ic, max(0.38 * mouth_w, 2.0), max(0.45 * ih, 2.5));
+                float ow = clamp((mouth_open - 0.12) / 0.10, 0.0, 1.0);
+                b_th_cr = float4(ic, max(0.42 * mouth_w, 2.0), max(0.55 * ih, 3.5));
                 b_th_st = float4(ow, 0.0, 0.0, 0.0);
             }
         }
 
-        float px = s_rx * 1.18, py = s_ry * 1.18;
-        float rx0 = floor(clamp(fc_m.x - px, 0.0, max(W - 1.0, 0.0)));
-        float ry0 = floor(clamp(fc_m.y - py, 0.0, max(H - 1.0, 0.0)));
-        float rx1 = ceil(clamp(fc_m.x + px, rx0 + 2.0, W));
-        float ry1 = ceil(clamp(fc_m.y + py, ry0 + 2.0, H));
+        float min_x = fh_top.x, max_x = fh_top.x;
+        float min_y = fh_top.y, max_y = fh_top.y;
+        float2 fh_l = fh_top - b_u * (0.5 * fw_m);
+        float2 fh_r = fh_top + b_u * (0.5 * fw_m);
+        min_x = min(min_x, min(fh_l.x, fh_r.x));
+        max_x = max(max_x, max(fh_l.x, fh_r.x));
+        min_y = min(min_y, min(fh_l.y, fh_r.y));
+        max_y = max(max_y, max(fh_l.y, fh_r.y));
+        for (uint li = 0; li < 68; ++li) {
+            if (gs_lm[li].w > 0.5) {
+                min_x = min(min_x, gs_lm[li].x);
+                max_x = max(max_x, gs_lm[li].x);
+                min_y = min(min_y, gs_lm[li].y);
+                max_y = max(max_y, gs_lm[li].y);
+            }
+        }
+        float span_x = max(max_x - min_x, 20.0);
+        float span_y = max(max_y - min_y, 20.0);
+        float pad_side = span_x * (0.35 + max(beauty_mask_width, 0.0) * 0.60);
+        float pad_top = span_y * (0.30 + max(beauty_mask_top, 0.0) * 0.65);
+        float pad_bot = span_y * 0.25;
+        float rx0 = floor(clamp(min_x - pad_side, 0.0, max(W - 1.0, 0.0)));
+        float ry0 = floor(clamp(min_y - pad_top, 0.0, max(H - 1.0, 0.0)));
+        float rx1 = ceil(clamp(max_x + pad_side, rx0 + 2.0, W));
+        float ry1 = ceil(clamp(max_y + pad_bot, ry0 + 2.0, H));
         b_roi_out = float4(rx0, ry0, max(2.0, rx1 - rx0), max(2.0, ry1 - ry0));
 
         float m_eff = clamp(beauty_master_strength, 0.0, 1.0) * b_conf * b_pvis;
@@ -1500,9 +1527,9 @@ void CSMain(uint3 GTid : SV_GroupThreadID)
                 (sm > 0.005 || bl > 0.005 || ev > 0.005) ? 1.0 : 0.0,
                 (abs(br) > 0.005 || abs(wm) > 0.005 || abs(st) > 0.005 || sh > 0.005) ? 1.0 : 0.0,
                 (ue > 0.005 || eb > 0.005 || tw > 0.005) ? 1.0 : 0.0,
-                1.0);
+                0.0);
         } else {
-            b_flags_out.w = 1.0;
+            b_flags_out.w = 0.0;
         }
     } else if (box_w > 1.0 && box_h > 1.0) {
         float px = box_w * 0.45, py = box_h * 0.45;

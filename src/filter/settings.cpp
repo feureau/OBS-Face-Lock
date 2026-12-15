@@ -85,6 +85,8 @@ void sanitize_settings(FilterSettings& s) {
   s.beauty_shine_reduction = sanitize_float(s.beauty_shine_reduction, 0.0f, 0.0f, 1.0f);
   s.beauty_eye_brightening = sanitize_float(s.beauty_eye_brightening, 0.0f, 0.0f, 1.0f);
   s.beauty_teeth_whitening = sanitize_float(s.beauty_teeth_whitening, 0.0f, 0.0f, 1.0f);
+  s.beauty_mask_width = sanitize_float(s.beauty_mask_width, 0.0f, -0.50f, 0.50f);
+  s.beauty_mask_top = sanitize_float(s.beauty_mask_top, 0.0f, -0.50f, 0.50f);
 
   s.max_tracked_people = sanitize_int(s.max_tracked_people, 2, 8);
   s.speaker_confirmation_ms = sanitize_int(s.speaker_confirmation_ms, 50, 5000);
@@ -229,6 +231,7 @@ const char* to_string(DiagnosticMode v) {
     case DiagnosticMode::LandmarkOverlay: return "landmark_overlay";
     case DiagnosticMode::AnchorOverlay: return "anchor_overlay";
     case DiagnosticMode::BeautyMaskPreview: return "beauty_mask_preview";
+    case DiagnosticMode::FaceMeshOverlay: return "face_mesh_overlay";
   }
   return "full_stabilization";
 }
@@ -399,6 +402,7 @@ DiagnosticMode parse_diagnostic_mode(std::string_view str) {
   if (str == "landmark_overlay") return DiagnosticMode::LandmarkOverlay;
   if (str == "anchor_overlay") return DiagnosticMode::AnchorOverlay;
   if (str == "beauty_mask_preview") return DiagnosticMode::BeautyMaskPreview;
+  if (str == "face_mesh_overlay") return DiagnosticMode::FaceMeshOverlay;
   return DiagnosticMode::FullStabilization;
 }
 

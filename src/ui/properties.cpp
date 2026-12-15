@@ -252,6 +252,8 @@ bool update_property_visibility(obs_properties_t* props, const FilterSettings& s
   changed |= set_prop_visible(props, "beauty_master_strength", s.beauty_enabled);
   changed |= set_prop_visible(props, "beauty_quality", s.beauty_enabled);
   changed |= set_prop_visible(props, "beauty_filter_algorithm", s.beauty_enabled);
+  changed |= set_prop_visible(props, "beauty_mask_width", s.beauty_enabled);
+  changed |= set_prop_visible(props, "beauty_mask_top", s.beauty_enabled);
   changed |= set_prop_visible(props, "beauty_skin_smoothing", s.beauty_enabled);
   changed |= set_prop_visible(props, "beauty_detail_preservation", s.beauty_enabled);
   changed |= set_prop_visible(props, "beauty_blemish_softening", s.beauty_enabled);
@@ -1087,6 +1089,9 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status,
   add_property_reset_btn(bt_grp, "beauty_filter_algorithm",
                          text("FaceLock.BeautyFilterAlgorithm", "Beauty Filtering Algorithm"), source, instance_id);
 
+  add_float_slider_r(bt_grp, "beauty_mask_width", "FaceLock.BeautyMaskWidth", "Mask Width (Sides) (%)", -50.0, 50.0, 1.0);
+  add_float_slider_r(bt_grp, "beauty_mask_top", "FaceLock.BeautyMaskTop", "Mask Height (Top) (%)", -50.0, 50.0, 1.0);
+
   auto add_bt_slider = [&](const char* key, const char* lkey, const char* fb, double mn, double mx) {
     add_float_slider_r(bt_grp, key, lkey, fb, mn, mx, 1.0, true);
   };
@@ -1276,6 +1281,8 @@ obs_properties_t* create_filter_properties(const RuntimeStatus& status,
                        "Anchor & Target Overlay (Unstabilized)", "anchor_overlay");
   add_string_list_item(p_diag, "FaceLock.DiagnosticMode.BeautyMaskPreview",
                        "Beauty Mask Preview (Skin=Green, Under-Eye=Cyan, Excl=Red)", "beauty_mask_preview");
+  add_string_list_item(p_diag, "FaceLock.DiagnosticMode.FaceMeshOverlay",
+                       "3D Face Mesh Wireframe Overlay", "face_mesh_overlay");
   add_property_reset_btn(diag_grp, "diagnostic_mode",
                          text("FaceLock.DiagnosticMode", "Diagnostic Mode"), source, instance_id);
 

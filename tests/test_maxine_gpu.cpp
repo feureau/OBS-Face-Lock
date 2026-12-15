@@ -3,6 +3,7 @@
 #include "filter/settings-registry.hpp"
 #include "presets/configuration-preset.hpp"
 #include "gpu/d3d11-interop.hpp"
+#include "gpu/face-mesh-mask-renderer.hpp"
 #include "gpu/gpu-compute-pipeline.hpp"
 #include "maxine/landmark-tracker.hpp"
 #include "maxine/sdk-loader.hpp"
@@ -2105,6 +2106,546 @@ bool run_active_effect_gpu_compute_rendering_tests(ID3D11Device* device,
   return true;
 }
 
+bool run_beauty_slider_effectiveness_tests(ID3D11Device* device,
+                                           ID3D11DeviceContext* ctx,
+                                           const MaxineSdkLoader& loader,
+                                           ID3D11Texture2D* tex,
+                                           uint32_t w,
+                                           uint32_t h) {
+  const std::string cs_path =
+      (std::filesystem::path(FACE_LOCK_SOURCE_DIR) / "data" / "shaders" / "face-lock-compute.hlsl").string();
+  GpuComputePipeline gpu;
+  std::string err;
+  if (!gpu.ensure_initialized(device, cs_path, &err)) {
+    std::cerr << "[FAIL] Beauty test GpuComputePipeline init failed: " << err << "\n";
+    return false;
+  }
+
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  if (!tracker.ensure_initialized(loader, 68, false, &err) ||
+      !interop.transfer_texture_to_bgr(loader, tex, w, h, tracker.stream(), &err)) {
+    return false;
+  }
+  FaceSample sample{};
+  if (!tracker.run(interop.bgr_image(), w, h, {1, 1, w, h}, 100'000'000LL, sample, &err) || !sample.valid) {
+    return false;
+  }
+
+  // 1. Verify b_flags.w == 0.0 in GPU Compute output and updated mask geometry / smile teeth threshold
+  D3D11_TEXTURE2D_DESC pdesc{};
+  pdesc.Width = 64; pdesc.Height = 1; pdesc.MipLevels = 1; pdesc.ArraySize = 1;
+  pdesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; pdesc.SampleDesc.Count = 1;
+  pdesc.Usage = D3D11_USAGE_DEFAULT; pdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> gpu_params_srv_tex, gpu_params_stg;
+  ComPtr<ID3D11ShaderResourceView> gpu_params_srv;
+  device->CreateTexture2D(&pdesc, nullptr, &gpu_params_srv_tex);
+  device->CreateShaderResourceView(gpu_params_srv_tex.Get(), nullptr, &gpu_params_srv);
+  pdesc.Usage = D3D11_USAGE_STAGING; pdesc.BindFlags = 0; pdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&pdesc, nullptr, &gpu_params_stg);
+
+  // Create a smile variant with mouth_open ~ 0.16 (above new 0.12 threshold)
+  FaceSample smile_sample = sample;
+  if (smile_sample.landmarks_px.size() >= 68) {
+    const float mouth_w = std::hypot(smile_sample.landmarks_px[54].x - smile_sample.landmarks_px[48].x,
+                                     smile_sample.landmarks_px[54].y - smile_sample.landmarks_px[48].y);
+    const Vec2 mc = {
+        0.5f * (smile_sample.landmarks_px[62].x + smile_sample.landmarks_px[66].x),
+        0.5f * (smile_sample.landmarks_px[62].y + smile_sample.landmarks_px[66].y)};
+    smile_sample.landmarks_px[62] = {mc.x, mc.y - 0.08f * mouth_w};
+    smile_sample.landmarks_px[66] = {mc.x, mc.y + 0.08f * mouth_w};
+  }
+
+  FilterSettings bt_s{};
+  bt_s.geometry_backend = GeometryBackend::GpuCompute;
+  bt_s.beauty_enabled = true;
+  bt_s.beauty_skin_smoothing = 0.80f;
+  bt_s.beauty_detail_preservation = 1.0f; // Factory default
+  bt_s.beauty_teeth_whitening = 0.80f;
+  const GpuFrameConfig bt_cfg = build_gpu_frame_config(bt_s, smile_sample, w, h, w, h, 0.01666f, 1, true, false, false);
+  if (!gpu.execute(ctx, bt_cfg, smile_sample, gpu_params_srv_tex.Get(), &err)) {
+    std::cerr << "[FAIL] Beauty test gpu.execute failed: " << err << "\n";
+    return false;
+  }
+
+  std::array<float, 64 * 4> gp{};
+  {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->CopyResource(gpu_params_stg.Get(), gpu_params_srv_tex.Get());
+    ctx->Map(gpu_params_stg.Get(), 0, D3D11_MAP_READ, 0, &m);
+    std::memcpy(gp.data(), m.pData, sizeof(gp));
+    ctx->Unmap(gpu_params_stg.Get(), 0);
+  }
+  const float bf_w = gp[27 * 4 + 3];
+  const float teeth_ow = gp[47 * 4 + 0];
+  if (bf_w > 0.5f) {
+    std::cerr << "[FAIL] b_flags.w must be 0.0 in GPU Compute output (got " << bf_w << ")\n";
+    return false;
+  }
+  if (teeth_ow < 0.30f) {
+    std::cerr << "[FAIL] Smile teeth_ow too low at mouth_open=0.10 (got " << teeth_ow << ")\n";
+    return false;
+  }
+
+  // Verify CPU FaceMaskTracker parity for smile teeth_region & eye_bright radii
+  FaceTrackingFrame tf{};
+  tf.source_width = w;
+  tf.source_height = h;
+  tf.faces.resize(1);
+  tf.faces[0].sample = &smile_sample;
+  tf.faces[0].geometry = extract_face_geometry(smile_sample, TrackingAnchor::WeightedLandmarks, 0.15f);
+  tf.faces[0].semantic = extract_semantic_landmarks(smile_sample);
+  tf.faces[0].landmarks_valid = tf.faces[0].semantic.valid;
+  tf.faces[0].tracking_confidence = smile_sample.quality;
+  FaceMaskTracker cpu_mask_tracker;
+  const BeautyMaskParams cpu_masks = cpu_mask_tracker.update(tf, {100'000'000LL, 0.01666f, 1, 1});
+  if (!cpu_masks.valid || !cpu_masks.teeth_region.active || cpu_masks.teeth_region.strength < 0.30f) {
+    std::cerr << "[FAIL] CPU FaceMaskTracker teeth_region inactive at mouth_open=0.10\n";
+    return false;
+  }
+
+  // 2. Render & verify actual pixel deltas for each fixed beauty slider in linear sRGB space
+  const char* beauty_hlsl = R"(
+    Texture2D image : register(t0);
+    Texture2D gpu_params : register(t1);
+    SamplerState linear_clamp : register(s0);
+    SamplerState point_clamp : register(s1);
+    cbuffer CB : register(b0) { float4 sizes; float4 flags; };
+    struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+    VSOut VSMain(uint id : SV_VertexID) {
+      VSOut o;
+      float2 uv = float2((id << 1) & 2, id & 2);
+      o.uv = uv;
+      o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+      return o;
+    }
+    float4 LoadGpuParam(float idx) {
+      return gpu_params.Sample(point_clamp, float2((idx + 0.5) / 64.0, 0.5));
+    }
+    float EllipseMask(float2 p, float4 cr, float2 u, float2 v, float fs) {
+      float2 d = p - cr.xy;
+      float nx = dot(d, u) / max(cr.z, 1.0);
+      float ny = dot(d, v) / max(cr.w, 1.0);
+      return 1.0 - smoothstep(fs, 1.0, sqrt(nx * nx + ny * ny));
+    }
+    float ComputeSkinMaskParams(float2 p, float4 fcr, float4 fuv,
+        float4 re_cr, float4 re_ax, float4 le_cr, float4 le_ax,
+        float4 rb_cr, float4 lb_cr, float4 mo_cr, float4 no_cr) {
+      float2 fu = fuv.xy, fv = fuv.zw;
+      float outer = EllipseMask(p, fcr, fu, fv, 0.55);
+      if (outer <= 0.001) return 0.0;
+      float prot = (1.0 - EllipseMask(p, re_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.45) * re_ax.z) *
+                   (1.0 - EllipseMask(p, le_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.45) * le_ax.z) *
+                   (1.0 - EllipseMask(p, rb_cr, fu, fv, 0.45)) *
+                   (1.0 - EllipseMask(p, lb_cr, fu, fv, 0.45)) *
+                   (1.0 - EllipseMask(p, mo_cr, fu, fv, 0.50)) *
+                   (1.0 - EllipseMask(p, no_cr, fu, fv, 0.40) * 0.90);
+      return saturate(outer * prot);
+    }
+    float4 PSMain(VSOut v_in) : SV_Target {
+      float2 src_px = v_in.uv * sizes.xy;
+      float4 orig = image.Sample(linear_clamp, v_in.uv);
+      float3 rgb = orig.rgb;
+      float4 bf = LoadGpuParam(27.0);
+      float4 bfuv = LoadGpuParam(30.0);
+      float4 btex = LoadGpuParam(31.0);
+      float4 bcol = LoadGpuParam(32.0);
+      float4 bret = LoadGpuParam(33.0);
+      float4 re_cr = LoadGpuParam(34.0), re_ax = LoadGpuParam(35.0);
+      float4 le_cr = LoadGpuParam(36.0), le_ax = LoadGpuParam(37.0);
+      float4 fcr = LoadGpuParam(29.0);
+      float4 rb_cr = LoadGpuParam(38.0), lb_cr = LoadGpuParam(39.0);
+      float4 mo_cr = LoadGpuParam(40.0), no_cr = LoadGpuParam(41.0);
+      float4 ue_r_cr = LoadGpuParam(42.0), ue_l_cr = LoadGpuParam(43.0);
+      float4 eb_r_cr = LoadGpuParam(44.0), eb_l_cr = LoadGpuParam(45.0);
+      float4 t_cr = LoadGpuParam(46.0), t_st = LoadGpuParam(47.0);
+      float skin_m = ComputeSkinMaskParams(src_px, fcr, bfuv, re_cr, re_ax, le_cr, le_ax, rb_cr, lb_cr, mo_cr, no_cr);
+      if (bf.x > 0.5 && skin_m > 0.005) {
+        float2 s1 = float2(2.5 / sizes.x, 2.5 / sizes.y);
+        float2 s2 = float2(10.0 / sizes.x, 10.0 / sizes.y);
+        float3 fine_b = (image.Sample(linear_clamp, v_in.uv + float2(s1.x, 0)).rgb +
+                         image.Sample(linear_clamp, v_in.uv - float2(s1.x, 0)).rgb +
+                         image.Sample(linear_clamp, v_in.uv + float2(0, s1.y)).rgb +
+                         image.Sample(linear_clamp, v_in.uv - float2(0, s1.y)).rgb) * 0.25;
+        float3 coarse_b = (image.Sample(linear_clamp, v_in.uv + float2(s2.x, 0)).rgb +
+                           image.Sample(linear_clamp, v_in.uv - float2(s2.x, 0)).rgb +
+                           image.Sample(linear_clamp, v_in.uv + float2(0, s2.y)).rgb +
+                           image.Sample(linear_clamp, v_in.uv - float2(0, s2.y)).rgb) * 0.25;
+        float3 fine_detail = rgb - fine_b;
+        float3 med_detail = fine_b - coarse_b;
+        float med_keep = saturate(1.0 - max(btex.x * 0.92, btex.z * 0.95));
+        float fine_cut = max(btex.x * lerp(0.92, 0.35, btex.y), btex.z * 0.30);
+        float fine_keep = saturate(1.0 - fine_cut);
+        float3 retouched = coarse_b + med_keep * med_detail + fine_keep * fine_detail;
+        if (btex.w > 0.005) {
+          float luma_c = dot(coarse_b, float3(0.2126, 0.7152, 0.0722));
+          float luma_r = dot(retouched, float3(0.2126, 0.7152, 0.0722));
+          float3 luma_even = retouched * (lerp(luma_r, luma_c, 0.65 * btex.w) / max(luma_r, 0.001));
+          float3 color_even = coarse_b + fine_detail * 0.85;
+          retouched = lerp(luma_even, color_even, 0.55 * btex.w);
+        }
+        rgb = lerp(rgb, max(retouched, 0.0), skin_m);
+      }
+      if (bf.y > 0.5 && skin_m > 0.005) {
+        float3 c = rgb;
+        if (bcol.w > 0.005) {
+          float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+          float luma_srgb = pow(max(luma, 0.0), 1.0 / 2.2);
+          float hi = smoothstep(0.52, 0.88, luma_srgb);
+          c = c * (1.0 - 0.55 * bcol.w * hi);
+        }
+        rgb = lerp(rgb, c, skin_m);
+      }
+      if (bf.z > 0.5) {
+        if (bret.x > 0.005) {
+          float ue_r = EllipseMask(src_px, ue_r_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.25);
+          float ue_l = EllipseMask(src_px, ue_l_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.25);
+          float ue = saturate(max(ue_r, ue_l) * (1.0 - EllipseMask(src_px, re_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.45)) *
+                              (1.0 - EllipseMask(src_px, le_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.45)));
+          float lift = bret.x * 0.42 * ue;
+          rgb = rgb + rgb * lift + lift * 0.045;
+        }
+        if (bret.y > 0.005) {
+          float eb = max(EllipseMask(src_px, eb_r_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.35),
+                         EllipseMask(src_px, eb_l_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.35));
+          float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+          float luma_srgb = pow(max(luma, 0.0), 1.0 / 2.2);
+          float sclera_lik = smoothstep(0.28, 0.62, luma_srgb);
+          rgb = rgb + rgb * (bret.y * 0.55 * eb * sclera_lik) + (bret.y * 0.025 * eb * sclera_lik);
+        }
+        if (bret.z > 0.005 && t_st.x > 0.01) {
+          float tm = EllipseMask(src_px, t_cr, bfuv.xy, bfuv.zw, 0.30) * t_st.x;
+          float3 rgb_srgb = pow(max(rgb, 0.0), 1.0 / 2.2);
+          float chroma_s = max(rgb_srgb.r, max(rgb_srgb.g, rgb_srgb.b)) - min(rgb_srgb.r, min(rgb_srgb.g, rgb_srgb.b));
+          float luma_s = dot(rgb_srgb, float3(0.2126, 0.7152, 0.0722));
+          float tooth_lik = smoothstep(0.32, 0.65, luma_s) * (1.0 - smoothstep(0.18, 0.42, chroma_s));
+          float tw = saturate(tm * tooth_lik * bret.z);
+          float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+          float3 whitened = lerp(rgb, float3(luma, luma, luma) * 1.35 + 0.03, 0.75);
+          rgb = lerp(rgb, min(whitened, float3(0.98, 0.98, 0.98)), tw);
+        }
+      }
+      return float4(saturate(rgb), orig.a);
+    }
+  )";
+
+  ComPtr<ID3DBlob> vs_b, ps_b, err_b;
+  if (FAILED(D3DCompile(beauty_hlsl, std::strlen(beauty_hlsl), nullptr, nullptr, nullptr, "VSMain", "vs_5_0", 0, 0, &vs_b, &err_b)) ||
+      FAILED(D3DCompile(beauty_hlsl, std::strlen(beauty_hlsl), nullptr, nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, &ps_b, &err_b))) {
+    std::cerr << "[FAIL] Beauty effectiveness test shader compile failed\n";
+    return false;
+  }
+  ComPtr<ID3D11VertexShader> vs;
+  ComPtr<ID3D11PixelShader> ps;
+  device->CreateVertexShader(vs_b->GetBufferPointer(), vs_b->GetBufferSize(), nullptr, &vs);
+  device->CreatePixelShader(ps_b->GetBufferPointer(), ps_b->GetBufferSize(), nullptr, &ps);
+
+  // Use SRGB SRV + SRGB RTV to match OBS's linear-space beauty rendering
+  D3D11_SHADER_RESOURCE_VIEW_DESC srv_d{};
+  srv_d.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  srv_d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+  srv_d.Texture2D.MipLevels = 1;
+  ComPtr<ID3D11ShaderResourceView> src_srgb_srv;
+  device->CreateShaderResourceView(tex, &srv_d, &src_srgb_srv);
+
+  D3D11_TEXTURE2D_DESC odesc{};
+  odesc.Width = w; odesc.Height = h; odesc.MipLevels = 1; odesc.ArraySize = 1;
+  odesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; odesc.SampleDesc.Count = 1;
+  odesc.Usage = D3D11_USAGE_DEFAULT; odesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+  ComPtr<ID3D11Texture2D> out_tex, stg_tex;
+  ComPtr<ID3D11RenderTargetView> out_rtv;
+  device->CreateTexture2D(&odesc, nullptr, &out_tex);
+  device->CreateRenderTargetView(out_tex.Get(), nullptr, &out_rtv);
+  odesc.Usage = D3D11_USAGE_STAGING; odesc.BindFlags = 0; odesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&odesc, nullptr, &stg_tex);
+
+  struct CB { float sizes[4]; float flags[4]; };
+  D3D11_BUFFER_DESC cbd{sizeof(CB), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  ComPtr<ID3D11Buffer> cb;
+  device->CreateBuffer(&cbd, nullptr, &cb);
+
+  D3D11_SAMPLER_DESC sd{};
+  sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+  sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+  ComPtr<ID3D11SamplerState> samp_lin, samp_pt;
+  device->CreateSamplerState(&sd, &samp_lin);
+  sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+  device->CreateSamplerState(&sd, &samp_pt);
+
+  auto render_and_count_diff = [&](const FilterSettings& s, const std::vector<uint8_t>& ref,
+                                   uint32_t min_changed_px, const char* label) -> bool {
+    const GpuFrameConfig cfg = build_gpu_frame_config(s, smile_sample, w, h, w, h, 0.01666f, 1, false, false, false);
+    if (!gpu.execute(ctx, cfg, smile_sample, gpu_params_srv_tex.Get(), nullptr)) return false;
+
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->Map(cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    CB cdata{{static_cast<float>(w), static_cast<float>(h), static_cast<float>(w), static_cast<float>(h)}, {0, 0, 0, 0}};
+    std::memcpy(m.pData, &cdata, sizeof(CB));
+    ctx->Unmap(cb.Get(), 0);
+
+    D3D11_VIEWPORT vp{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+    ID3D11RenderTargetView* rtv = out_rtv.Get();
+    ID3D11ShaderResourceView* srvs[2] = {src_srgb_srv.Get(), gpu_params_srv.Get()};
+    ID3D11SamplerState* samps[2] = {samp_lin.Get(), samp_pt.Get()};
+    ID3D11Buffer* cbs[1] = {cb.Get()};
+    ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->IASetInputLayout(nullptr);
+    ctx->VSSetShader(vs.Get(), nullptr, 0);
+    ctx->PSSetShader(ps.Get(), nullptr, 0);
+    ctx->PSSetConstantBuffers(0, 1, cbs);
+    ctx->PSSetShaderResources(0, 2, srvs);
+    ctx->PSSetSamplers(0, 2, samps);
+    ctx->Draw(3, 0);
+    ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 2, null_srvs);
+
+    ctx->CopyResource(stg_tex.Get(), out_tex.Get());
+    ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &m);
+    uint32_t diff_cnt = 0;
+    for (uint32_t y = 0; y < h; ++y) {
+      const uint8_t* row = static_cast<const uint8_t*>(m.pData) + y * m.RowPitch;
+      for (uint32_t x = 0; x < w; ++x) {
+        const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+        if (std::abs(int(row[x * 4]) - int(ref[i])) > 2 ||
+            std::abs(int(row[x * 4 + 1]) - int(ref[i + 1])) > 2 ||
+            std::abs(int(row[x * 4 + 2]) - int(ref[i + 2])) > 2) {
+          ++diff_cnt;
+        }
+      }
+    }
+    ctx->Unmap(stg_tex.Get(), 0);
+    if (diff_cnt < min_changed_px) {
+      std::cerr << "[FAIL] Beauty slider '" << label << "' changed too few pixels ("
+                << diff_cnt << " < " << min_changed_px << ")\n";
+      return false;
+    }
+    std::cout << "[PASS] Beauty slider '" << label << "': changed_px=" << diff_cnt << "\n";
+    return true;
+  };
+
+  std::vector<uint8_t> src_ref(static_cast<size_t>(w) * h * 4);
+  {
+    D3D11_TEXTURE2D_DESC rdesc{};
+    rdesc.Width = w; rdesc.Height = h; rdesc.MipLevels = 1; rdesc.ArraySize = 1;
+    rdesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; rdesc.SampleDesc.Count = 1;
+    rdesc.Usage = D3D11_USAGE_STAGING; rdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> ref_stg;
+    device->CreateTexture2D(&rdesc, nullptr, &ref_stg);
+    ctx->CopyResource(ref_stg.Get(), tex);
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->Map(ref_stg.Get(), 0, D3D11_MAP_READ, 0, &m);
+    for (uint32_t y = 0; y < h; ++y) {
+      std::memcpy(src_ref.data() + y * w * 4, static_cast<const uint8_t*>(m.pData) + y * m.RowPitch, w * 4);
+    }
+    ctx->Unmap(ref_stg.Get(), 0);
+  }
+
+  FilterSettings s_base{};
+  s_base.geometry_backend = GeometryBackend::GpuCompute;
+  s_base.facial_mask_backend = FacialMaskBackend::AnalyticalGpu;
+  s_base.beauty_enabled = true;
+
+  FilterSettings s_smooth = s_base;
+  s_smooth.beauty_skin_smoothing = 0.80f;
+  s_smooth.beauty_detail_preservation = 1.0f; // Factory default must still visibly smooth!
+  if (!render_and_count_diff(s_smooth, src_ref, 500, "Skin Smoothing 80% @ Detail 100%")) return false;
+
+  FilterSettings s_even = s_base;
+  s_even.beauty_tone_evenness = 0.80f;
+  if (!render_and_count_diff(s_even, src_ref, 500, "Tone Evenness 80%")) return false;
+
+  FilterSettings s_shine = s_base;
+  s_shine.beauty_shine_reduction = 0.80f;
+  if (!render_and_count_diff(s_shine, src_ref, 100, "Shine Reduction 80% (sRGB linear-corrected)")) return false;
+
+  FilterSettings s_ue = s_base;
+  s_ue.beauty_under_eye = 0.80f;
+  if (!render_and_count_diff(s_ue, src_ref, 100, "Under-Eye Correction 80%")) return false;
+
+  FilterSettings s_eb = s_base;
+  s_eb.beauty_eye_brightening = 0.80f;
+  if (!render_and_count_diff(s_eb, src_ref, 20, "Eye Brightening 80%")) return false;
+
+  return true;
+}
+
+bool run_face_mesh_3d_mask_tests(ID3D11Device* device,
+                                 ID3D11DeviceContext* ctx,
+                                 const MaxineSdkLoader& loader,
+                                 ID3D11Texture2D* tex,
+                                 uint32_t w,
+                                 uint32_t h) {
+  std::string err;
+  D3D11CudaInterop interop;
+  LandmarkTracker tracker;
+  if (!tracker.ensure_initialized(loader, 126, false, &err, true) ||
+      !interop.transfer_texture_to_bgr(loader, tex, w, h, tracker.stream(), &err)) {
+    std::cerr << "[FAIL] FaceMesh3D init/interop failed: " << err << "\n";
+    return false;
+  }
+  if (!tracker.is_face_mesh_active()) {
+    std::cerr << "[FAIL] Expected Face3DReconstruction to be active on NVIDIA AR SDK 0.8.7\n";
+    return false;
+  }
+
+  FaceSample sample{};
+  if (!tracker.run(interop.bgr_image(), w, h, {1, 1, w, h}, 100'000'000LL, sample, &err) ||
+      !sample.valid || !sample.face_mesh.valid) {
+    std::cerr << "[FAIL] FaceMesh3D run failed or face_mesh invalid: " << err << "\n";
+    return false;
+  }
+  if (sample.face_mesh.vertices.size() < 500 || sample.face_mesh.triangles.size() < 500 ||
+      !sample.face_mesh.rendering_params.valid) {
+    std::cerr << "[FAIL] FaceMesh3D geometry incomplete: verts=" << sample.face_mesh.vertices.size()
+              << " tris=" << sample.face_mesh.triangles.size() << "\n";
+    return false;
+  }
+
+  const std::string cs_path =
+      (std::filesystem::path(FACE_LOCK_SOURCE_DIR) / "data" / "shaders" / "face-lock-compute.hlsl").string();
+  GpuComputePipeline gpu;
+  if (!gpu.ensure_initialized(device, cs_path, &err)) {
+    std::cerr << "[FAIL] FaceMesh3D GpuComputePipeline init failed: " << err << "\n";
+    return false;
+  }
+
+  D3D11_TEXTURE2D_DESC pdesc{};
+  pdesc.Width = 64; pdesc.Height = 1; pdesc.MipLevels = 1; pdesc.ArraySize = 1;
+  pdesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; pdesc.SampleDesc.Count = 1;
+  pdesc.Usage = D3D11_USAGE_DEFAULT; pdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> gpu_params_tex;
+  device->CreateTexture2D(&pdesc, nullptr, &gpu_params_tex);
+
+  FilterSettings fs{};
+  fs.geometry_backend = GeometryBackend::GpuCompute;
+  fs.beauty_enabled = true;
+  fs.beauty_skin_smoothing = 0.50f;
+  const GpuFrameConfig cfg = build_gpu_frame_config(fs, sample, w, h, w, h, 0.01666f, 1, true, false, false);
+  if (!gpu.execute(ctx, cfg, sample, gpu_params_tex.Get(), &err)) {
+    std::cerr << "[FAIL] FaceMesh3D gpu.execute failed: " << err << "\n";
+    return false;
+  }
+
+  constexpr uint32_t kDim = 384u;
+  D3D11_TEXTURE2D_DESC mdesc{};
+  mdesc.Width = kDim; mdesc.Height = kDim; mdesc.MipLevels = 1; mdesc.ArraySize = 1;
+  mdesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; mdesc.SampleDesc.Count = 1;
+  mdesc.Usage = D3D11_USAGE_DEFAULT; mdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> mask_tex, stg_tex;
+  device->CreateTexture2D(&mdesc, nullptr, &mask_tex);
+  mdesc.Usage = D3D11_USAGE_STAGING; mdesc.BindFlags = 0; mdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&mdesc, nullptr, &stg_tex);
+
+  FaceMeshMaskRenderer renderer;
+  if (!renderer.ensure_initialized(device, &err) ||
+      !renderer.render(ctx, mask_tex.Get(), kDim, sample.face_mesh, w, h,
+                       gpu_params_tex.Get(), true, 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h),
+                       0.0f, 0.0f, &err)) {
+    std::cerr << "[FAIL] FaceMeshMaskRenderer render failed: " << err << "\n";
+    return false;
+  }
+
+  auto count_mask_px = [&]() -> std::pair<uint32_t, uint32_t> {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->CopyResource(stg_tex.Get(), mask_tex.Get());
+    ctx->Map(stg_tex.Get(), 0, D3D11_MAP_READ, 0, &m);
+    uint32_t lit = 0, feather = 0;
+    for (uint32_t y = 0; y < kDim; ++y) {
+      const uint8_t* row = static_cast<const uint8_t*>(m.pData) + y * m.RowPitch;
+      for (uint32_t x = 0; x < kDim; ++x) {
+        const uint8_t r = row[x * 4 + 2];
+        if (r > 128) ++lit;
+        if (r > 0 && r < 255) ++feather;
+      }
+    }
+    ctx->Unmap(stg_tex.Get(), 0);
+    return {lit, feather};
+  };
+
+  const auto [lit_cnt, feather_cnt] = count_mask_px();
+  const uint32_t total_px = kDim * kDim;
+  const float cov = static_cast<float>(lit_cnt) / static_cast<float>(total_px);
+  if (cov < 0.10f || cov > 0.85f || feather_cnt < 50) {
+    std::cerr << "[FAIL] FaceMesh3D mask coverage unexpected: lit=" << lit_cnt
+              << " (" << (cov * 100.0f) << "%), feather=" << feather_cnt << "\n";
+    return false;
+  }
+
+  // Verify Mask Width (+25%) and Mask Height Top (+25%) expand the 3D mask coverage
+  fs.beauty_mask_width = 0.25f;
+  fs.beauty_mask_top = 0.25f;
+  const GpuFrameConfig cfg_exp = build_gpu_frame_config(fs, sample, w, h, w, h, 0.01666f, 1, false, false, false);
+  if (!gpu.execute(ctx, cfg_exp, sample, gpu_params_tex.Get(), &err) ||
+      !renderer.render(ctx, mask_tex.Get(), kDim, sample.face_mesh, w, h,
+                       gpu_params_tex.Get(), true, 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h),
+                       fs.beauty_mask_width, fs.beauty_mask_top, &err)) {
+    std::cerr << "[FAIL] FaceMesh3D expanded render failed: " << err << "\n";
+    return false;
+  }
+  const auto [lit_exp, feather_exp] = count_mask_px();
+  if (lit_exp <= lit_cnt) {
+    std::cerr << "[FAIL] FaceMesh3D width/top +25% did not expand mask (base=" << lit_cnt
+              << ", expanded=" << lit_exp << ")\n";
+    return false;
+  }
+
+  std::cout << "[PASS] FaceMesh3D GPU mask rasterization: verts=" << sample.face_mesh.vertices.size()
+            << ", tris=" << sample.face_mesh.triangles.size()
+            << ", coverage=" << (cov * 100.0f) << "% (expanded=" << lit_exp
+            << " > " << lit_cnt << "), feather_px=" << feather_cnt << "\n";
+
+  // Verify 3D wireframe diagnostic rendering
+  D3D11_TEXTURE2D_DESC wdesc{};
+  wdesc.Width = w; wdesc.Height = h; wdesc.MipLevels = 1; wdesc.ArraySize = 1;
+  wdesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; wdesc.SampleDesc.Count = 1;
+  wdesc.Usage = D3D11_USAGE_DEFAULT; wdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> wf_tex, wf_stg;
+  device->CreateTexture2D(&wdesc, nullptr, &wf_tex);
+  wdesc.Usage = D3D11_USAGE_STAGING; wdesc.BindFlags = 0; wdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  device->CreateTexture2D(&wdesc, nullptr, &wf_stg);
+
+  if (!renderer.render_wireframe(ctx, wf_tex.Get(), w, h, sample.face_mesh, w, h,
+                                 fs.beauty_mask_width, fs.beauty_mask_top, &err)) {
+    std::cerr << "[FAIL] FaceMeshMaskRenderer render_wireframe failed: " << err << "\n";
+    return false;
+  }
+  uint32_t wf_px = 0;
+  {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    ctx->CopyResource(wf_stg.Get(), wf_tex.Get());
+    ctx->Map(wf_stg.Get(), 0, D3D11_MAP_READ, 0, &m);
+    for (uint32_t y = 0; y < h; ++y) {
+      const uint8_t* row = static_cast<const uint8_t*>(m.pData) + y * m.RowPitch;
+      for (uint32_t x = 0; x < w; ++x) {
+        if (row[x * 4 + 3] > 128) ++wf_px;
+      }
+    }
+    ctx->Unmap(wf_stg.Get(), 0);
+  }
+  if (wf_px < 500) {
+    std::cerr << "[FAIL] FaceMesh3D wireframe rendered too few pixels (" << wf_px << ")\n";
+    return false;
+  }
+
+  // Also verify _TYPELESS render target (matches OBS GS_RGBA) succeeds cleanly
+  D3D11_TEXTURE2D_DESC tdesc{};
+  tdesc.Width = w; tdesc.Height = h; tdesc.MipLevels = 1; tdesc.ArraySize = 1;
+  tdesc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS; tdesc.SampleDesc.Count = 1;
+  tdesc.Usage = D3D11_USAGE_DEFAULT; tdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> typeless_wf_tex;
+  device->CreateTexture2D(&tdesc, nullptr, &typeless_wf_tex);
+  if (!renderer.render_wireframe(ctx, typeless_wf_tex.Get(), w, h, sample.face_mesh, w, h,
+                                 fs.beauty_mask_width, fs.beauty_mask_top, &err)) {
+    std::cerr << "[FAIL] FaceMeshMaskRenderer _TYPELESS render_wireframe failed: " << err << "\n";
+    return false;
+  }
+
+  std::cout << "[PASS] FaceMesh3D wireframe overlay: wf_px=" << wf_px << " (incl. _TYPELESS RTV)\n";
+  return true;
+}
+
 int main() {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
@@ -2175,6 +2716,8 @@ int main() {
   const bool ok_blank = run_blank_frame_failure_test(device.Get(), loader);
   const bool ok_gpu4_parity = run_gpu_compute_parity_and_fallback_tests(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
   const bool ok_gpu4_active = run_active_effect_gpu_compute_rendering_tests(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
+  const bool ok_beauty_eff = run_beauty_slider_effectiveness_tests(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
+  const bool ok_face_mesh = run_face_mesh_3d_mask_tests(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
   const bool ok_gpu4_bench = run_gpu0_to_gpu4_benchmarks(device.Get(), ctx.Get(), loader, tex.Get(), w, h);
 
   tex.Reset();
@@ -2183,7 +2726,8 @@ int main() {
   CoUninitialize();
 
   if (!ok_srgb || !ok_typeless || !ok68 || !ok126 || !ok_switch || !ok_fx || !ok_fx45 ||
-      !ok_bench || !ok_blank || !ok_gpu4_parity || !ok_gpu4_active || !ok_gpu4_bench) {
+      !ok_bench || !ok_blank || !ok_gpu4_parity || !ok_gpu4_active || !ok_beauty_eff ||
+      !ok_face_mesh || !ok_gpu4_bench) {
     return 1;
   }
   std::cout << "ALL GPU REGRESSION TESTS PASSED.\n";

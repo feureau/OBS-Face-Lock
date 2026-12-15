@@ -1462,7 +1462,7 @@ void test_factory_defaults_and_reset_system() {
 
   // Registry uniqueness & coverage
   const auto descs = all_setting_descriptors();
-  check(descs.size() == 96, "Registry covers all 96 configurable properties");
+  check(descs.size() == 98, "Registry covers all 98 configurable properties");
   for (size_t i = 0; i < descs.size(); ++i) {
     check(!descs[i].key.empty() && !descs[i].reset_button_id.empty(), "Descriptor non-empty");
     for (size_t j = i + 1; j < descs.size(); ++j) {

@@ -1,6 +1,8 @@
 uniform float4x4 ViewProj;
 uniform texture2d image;
+uniform texture2d mesh_mask_tex;
 uniform texture2d gpu_params;
+uniform float use_mesh_mask;
 uniform float4 step_uv; // (1/w, 1/h, 0, 0)
 
 uniform float4 b_roi_px;
@@ -76,7 +78,9 @@ float4 EvalMaskAtlas(
 	float2 le_u = ex_leye_ax.xy;
 	float2 le_v = float2(-le_u.y, le_u.x);
 
-	float outer = EllipseMask(p, face_cr, fu, fv, 0.55);
+	float outer = (use_mesh_mask > 0.5)
+	                  ? mesh_mask_tex.Sample(linear_clamp_sampler, uv).r
+	                  : EllipseMask(p, face_cr, fu, fv, 0.55);
 	float ex_reye = EllipseMask(p, ex_reye_cr, re_u, re_v, 0.45) * ex_reye_ax.z;
 	float ex_leye = EllipseMask(p, ex_leye_cr, le_u, le_v, 0.45) * ex_leye_ax.z;
 	float ex_rbrow = EllipseMask(p, ex_rbrow_cr, fu, fv, 0.45);
@@ -90,7 +94,8 @@ float4 EvalMaskAtlas(
 
 	float ue_r = EllipseMask(p, ue_r_cr, re_u, re_v, 0.25);
 	float ue_l = EllipseMask(p, ue_l_cr, le_u, le_v, 0.25);
-	float ue_m = saturate(max(ue_r, ue_l) * (1.0 - ex_reye) * (1.0 - ex_leye));
+	float ue_m = saturate(max(ue_r, ue_l) * (1.0 - ex_reye) * (1.0 - ex_leye) *
+	                      ((use_mesh_mask > 0.5) ? outer : 1.0));
 
 	float eb_r = EllipseMask(p, eb_r_cr, re_u, re_v, 0.35);
 	float eb_l = EllipseMask(p, eb_l_cr, le_u, le_v, 0.35);

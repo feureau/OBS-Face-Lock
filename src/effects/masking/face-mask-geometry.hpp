@@ -56,7 +56,10 @@ struct BeautyMaskParams {
 class FaceMaskTracker {
  public:
   void reset();
-  BeautyMaskParams update(const FaceTrackingFrame& tracking, const FrameTiming& timing);
+  BeautyMaskParams update(const FaceTrackingFrame& tracking,
+                          const FrameTiming& timing,
+                          float mask_width = 0.0f,
+                          float mask_top = 0.0f);
 
  private:
   bool initialized_ = false;

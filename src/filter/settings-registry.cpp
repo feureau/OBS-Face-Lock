@@ -7,7 +7,7 @@
 namespace face_lock {
 namespace {
 
-constexpr std::array<SettingDescriptor, 96> kSettingsRegistry = {{
+constexpr std::array<SettingDescriptor, 98> kSettingsRegistry = {{
     // 1. Backend Status (1) — machine-specific SDK path excluded from portable presets
     {"maxine_root", "reset_property_maxine_root", SettingValueType::String, SettingGroup::Backend, SettingSubgroup::None, PresetDomain::None, false, false},
 
@@ -76,11 +76,13 @@ constexpr std::array<SettingDescriptor, 96> kSettingsRegistry = {{
     {"fx_lip_thickness", "reset_property_fx_lip_thickness", SettingValueType::FloatPct, SettingGroup::FacialReshaping, SettingSubgroup::FxLipsMouth, PresetDomain::Reshaping, false},
     {"fx_mouth_width", "reset_property_fx_mouth_width", SettingValueType::FloatPct, SettingGroup::FacialReshaping, SettingSubgroup::FxLipsMouth, PresetDomain::Reshaping, false},
 
-    // 5. Beauty & Retouching (16)
+    // 5. Beauty & Retouching (18)
     {"beauty_enabled", "reset_property_beauty_enabled", SettingValueType::Bool, SettingGroup::Beauty, SettingSubgroup::None, PresetDomain::None, false},
     {"beauty_preset", "reset_property_beauty_preset", SettingValueType::String, SettingGroup::Beauty, SettingSubgroup::None, PresetDomain::Beauty, true},
     {"beauty_quality", "reset_property_beauty_quality", SettingValueType::String, SettingGroup::Beauty, SettingSubgroup::BeautyQualityGroup, PresetDomain::None, false},
     {"beauty_filter_algorithm", "reset_property_beauty_filter_algorithm", SettingValueType::String, SettingGroup::Beauty, SettingSubgroup::BeautyQualityGroup, PresetDomain::None, false},
+    {"beauty_mask_width", "reset_property_beauty_mask_width", SettingValueType::FloatPct, SettingGroup::Beauty, SettingSubgroup::BeautyQualityGroup, PresetDomain::None, false},
+    {"beauty_mask_top", "reset_property_beauty_mask_top", SettingValueType::FloatPct, SettingGroup::Beauty, SettingSubgroup::BeautyQualityGroup, PresetDomain::None, false},
     {"beauty_master_strength", "reset_property_beauty_master_strength", SettingValueType::FloatPct, SettingGroup::Beauty, SettingSubgroup::None, PresetDomain::None, false},
     {"beauty_skin_smoothing", "reset_property_beauty_skin_smoothing", SettingValueType::FloatPct, SettingGroup::Beauty, SettingSubgroup::BeautySkinTexture, PresetDomain::Beauty, false},
     {"beauty_detail_preservation", "reset_property_beauty_detail_preservation", SettingValueType::FloatPct, SettingGroup::Beauty, SettingSubgroup::BeautySkinTexture, PresetDomain::Beauty, false},
@@ -574,6 +576,8 @@ double get_setting_double(const FilterSettings& s, std::string_view key) {
   if (key == "beauty_shine_reduction") return static_cast<double>(s.beauty_shine_reduction) * 100.0;
   if (key == "beauty_eye_brightening") return static_cast<double>(s.beauty_eye_brightening) * 100.0;
   if (key == "beauty_teeth_whitening") return static_cast<double>(s.beauty_teeth_whitening) * 100.0;
+  if (key == "beauty_mask_width") return static_cast<double>(s.beauty_mask_width) * 100.0;
+  if (key == "beauty_mask_top") return static_cast<double>(s.beauty_mask_top) * 100.0;
   return 0.0;
 }
 
@@ -685,6 +689,8 @@ void set_setting_double(FilterSettings& s, std::string_view key, double v) {
   else if (key == "beauty_shine_reduction") s.beauty_shine_reduction = fv * 0.01f;
   else if (key == "beauty_eye_brightening") s.beauty_eye_brightening = fv * 0.01f;
   else if (key == "beauty_teeth_whitening") s.beauty_teeth_whitening = fv * 0.01f;
+  else if (key == "beauty_mask_width") s.beauty_mask_width = fv * 0.01f;
+  else if (key == "beauty_mask_top") s.beauty_mask_top = fv * 0.01f;
 }
 
 void set_setting_string(FilterSettings& s, std::string_view key, std::string_view v) {

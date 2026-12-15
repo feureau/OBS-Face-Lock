@@ -186,6 +186,8 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
     src/gpu/d3d11-interop.cpp
     src/gpu/gpu-compute-pipeline.hpp
     src/gpu/gpu-compute-pipeline.cpp
+    src/gpu/face-mesh-mask-renderer.hpp
+    src/gpu/face-mesh-mask-renderer.cpp
   )
 
   set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
@@ -208,6 +210,8 @@ if(NOT FACE_LOCK_CORE_TESTS_ONLY)
       src/gpu/d3d11-interop.cpp
       src/gpu/gpu-compute-pipeline.hpp
       src/gpu/gpu-compute-pipeline.cpp
+      src/gpu/face-mesh-mask-renderer.hpp
+      src/gpu/face-mesh-mask-renderer.cpp
     )
     target_link_libraries(obs_face_lock_gpu_test PRIVATE obs_face_lock_core d3d11 dxgi d3dcompiler windowscodecs ole32)
     target_include_directories(obs_face_lock_gpu_test PRIVATE "${FACE_LOCK_LEGACY_MAXINE_INCLUDE}")

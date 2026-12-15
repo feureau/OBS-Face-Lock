@@ -12,6 +12,18 @@ struct Vec2 {
   float y = 0.0f;
 };
 
+struct Vec3 {
+  float x = 0.0f;
+  float y = 0.0f;
+  float z = 0.0f;
+};
+
+struct TriangleU16 {
+  uint16_t i0 = 0;
+  uint16_t i1 = 0;
+  uint16_t i2 = 0;
+};
+
 struct RectF {
   float x = 0.0f;
   float y = 0.0f;
@@ -36,6 +48,23 @@ struct Quaternion {
   float w = 1.0f;
 };
 
+struct FaceMeshRenderingParams {
+  float frustum_left = -1.0f;
+  float frustum_right = 1.0f;
+  float frustum_bottom = -1.0f;
+  float frustum_top = 1.0f;
+  Quaternion rotation{};
+  Vec3 translation{};
+  bool valid = false;
+};
+
+struct FaceMesh3D {
+  std::vector<Vec3> vertices;
+  std::vector<TriangleU16> triangles;
+  FaceMeshRenderingParams rendering_params{};
+  bool valid = false;
+};
+
 struct FrameKey {
   uint64_t epoch = 0;
   uint64_t render_tick = 0;
@@ -51,6 +80,7 @@ struct FaceSample {
   std::vector<Vec2> landmarks_px;
   std::vector<float> confidence;
   std::optional<Quaternion> pose;
+  FaceMesh3D face_mesh{};
   float quality = 0.0f;
   uint32_t detected_faces = 0;
   uint32_t inference_width = 0;
@@ -190,6 +220,7 @@ enum class DiagnosticMode : int {
   LandmarkOverlay = 5,
   AnchorOverlay = 6,
   BeautyMaskPreview = 7,
+  FaceMeshOverlay = 8,
 };
 
 enum class SmoothingAlgorithm : int {

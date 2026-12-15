@@ -163,6 +163,8 @@ GpuFrameConfig build_gpu_frame_config(const FilterSettings& s,
   cfg.beauty_under_eye = s.beauty_under_eye;
   cfg.beauty_eye_brightening = s.beauty_eye_brightening;
   cfg.beauty_teeth_whitening = s.beauty_teeth_whitening;
+  cfg.beauty_mask_width = s.beauty_mask_width;
+  cfg.beauty_mask_top = s.beauty_mask_top;
   return cfg;
 }
 

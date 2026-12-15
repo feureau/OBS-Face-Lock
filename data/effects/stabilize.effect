@@ -335,18 +335,19 @@ float4 ApplyBeautyShared(
 		float blemish_s = btex.z;
 		float even_s = btex.w;
 
-		float med_keep = saturate(1.0 - max(smooth_s * 0.70, blemish_s * 0.90));
-		float fine_keep = lerp(1.0 - smooth_s * 0.85, 1.0, detail_keep);
+		float med_keep = saturate(1.0 - max(smooth_s * 0.92, blemish_s * 0.95));
+		float fine_cut = max(smooth_s * lerp(0.92, 0.35, detail_keep), blemish_s * 0.30);
+		float fine_keep = saturate(1.0 - fine_cut);
 
 		float3 retouched = coarse_b + med_keep * med_detail + fine_keep * fine_detail;
 		if (even_s > 0.005) {
 			float luma_c = dot(coarse_b, float3(0.2126, 0.7152, 0.0722));
 			float luma_r = dot(retouched, float3(0.2126, 0.7152, 0.0722));
-			float3 even_rgb = retouched * (lerp(luma_r, luma_c, 0.45 * even_s) / max(luma_r, 0.001));
-			retouched = lerp(retouched, even_rgb, even_s * 0.65);
+			float3 luma_even = retouched * (lerp(luma_r, luma_c, 0.65 * even_s) / max(luma_r, 0.001));
+			float3 color_even = coarse_b + fine_detail * 0.85;
+			retouched = lerp(luma_even, color_even, 0.55 * even_s);
 		}
-		float mix_w = saturate(skin_m * max(smooth_s, max(blemish_s, even_s)));
-		rgb = lerp(rgb, max(retouched, 0.0), mix_w);
+		rgb = lerp(rgb, max(retouched, 0.0), skin_m);
 	}
 
 	if (bf.y > 0.5 && skin_m > 0.005) {
@@ -358,21 +359,23 @@ float4 ApplyBeautyShared(
 		float3 c = rgb;
 		if (abs(bright) > 0.005) {
 			float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-			float roll = 1.0 - smoothstep(0.65, 1.0, luma);
-			c = max(c + c * (bright * 0.28 * roll) + bright * 0.03 * roll, 0.0);
+			float roll = 1.0 - smoothstep(0.55, 1.0, luma);
+			c = max(c + c * (bright * 0.45 * roll) + bright * 0.045 * roll, 0.0);
 		}
 		if (abs(warmth) > 0.005) {
-			c.r = max(c.r * (1.0 + 0.12 * warmth), 0.0);
-			c.b = max(c.b * (1.0 - 0.12 * warmth), 0.0);
+			c.r = max(c.r * (1.0 + 0.26 * warmth), 0.0);
+			c.g = max(c.g * (1.0 + 0.04 * warmth), 0.0);
+			c.b = max(c.b * (1.0 - 0.26 * warmth), 0.0);
 		}
 		if (abs(sat) > 0.005) {
 			float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-			c = max(lerp(float3(luma, luma, luma), c, 1.0 + 0.40 * sat), 0.0);
+			c = max(lerp(float3(luma, luma, luma), c, 1.0 + 0.55 * sat), 0.0);
 		}
 		if (shine > 0.005) {
 			float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
-			float hi = smoothstep(0.50, 0.95, luma);
-			c = c * (1.0 - 0.26 * shine * hi);
+			float luma_srgb = pow(max(luma, 0.0), 1.0 / 2.2);
+			float hi = smoothstep(0.52, 0.88, luma_srgb);
+			c = c * (1.0 - 0.55 * shine * hi);
 		}
 		rgb = lerp(rgb, c, skin_m);
 	}
@@ -391,8 +394,8 @@ float4 ApplyBeautyShared(
 				ue = saturate(max(ue_r, ue_l) * (1.0 - EllipseMask(src_px, re_cr, re_ax.xy, float2(-re_ax.y, re_ax.x), 0.45)) *
 				              (1.0 - EllipseMask(src_px, le_cr, le_ax.xy, float2(-le_ax.y, le_ax.x), 0.45)));
 			}
-			float lift = bret.x * 0.22 * ue;
-			rgb = rgb + rgb * lift + lift * 0.03;
+			float lift = bret.x * 0.42 * ue;
+			rgb = rgb + rgb * lift + lift * 0.045;
 		}
 
 		if (bret.y > 0.005) {
@@ -405,20 +408,23 @@ float4 ApplyBeautyShared(
 				eb = max(eb_r, eb_l);
 			}
 			float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-			float sclera_lik = smoothstep(0.18, 0.55, luma);
-			rgb = rgb + rgb * (bret.y * 0.28 * eb * sclera_lik);
+			float luma_srgb = pow(max(luma, 0.0), 1.0 / 2.2);
+			float sclera_lik = smoothstep(0.28, 0.62, luma_srgb);
+			rgb = rgb + rgb * (bret.y * 0.55 * eb * sclera_lik) + (bret.y * 0.025 * eb * sclera_lik);
 		}
 
 		if (bret.z > 0.005 && t_st.x > 0.01) {
 			float tm = (use_ma > 0.5) ? atlas_m.a : (EllipseMask(src_px, t_cr, fu, fv, 0.30) * t_st.x);
-			float max_c = max(rgb.r, max(rgb.g, rgb.b));
-			float min_c = min(rgb.r, min(rgb.g, rgb.b));
-			float chroma = max_c - min_c;
-			float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-			float tooth_lik = smoothstep(0.16, 0.45, luma) * (1.0 - smoothstep(0.12, 0.32, chroma));
+			float3 rgb_srgb = pow(max(rgb, 0.0), 1.0 / 2.2);
+			float max_s = max(rgb_srgb.r, max(rgb_srgb.g, rgb_srgb.b));
+			float min_s = min(rgb_srgb.r, min(rgb_srgb.g, rgb_srgb.b));
+			float chroma_s = max_s - min_s;
+			float luma_s = dot(rgb_srgb, float3(0.2126, 0.7152, 0.0722));
+			float tooth_lik = smoothstep(0.32, 0.65, luma_s) * (1.0 - smoothstep(0.18, 0.42, chroma_s));
 			float tw = saturate(tm * tooth_lik * bret.z);
-			float3 whitened = lerp(rgb, float3(luma, luma, luma) * 1.18 + 0.04, 0.65);
-			rgb = lerp(rgb, min(whitened, float3(0.96, 0.96, 0.96)), tw);
+			float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+			float3 whitened = lerp(rgb, float3(luma, luma, luma) * 1.35 + 0.03, 0.75);
+			rgb = lerp(rgb, min(whitened, float3(0.98, 0.98, 0.98)), tw);
 		}
 	}
 
@@ -552,7 +558,7 @@ float4 PSStabilizeReshapeBeautyGpu(VertData v_in) : TARGET
 		return float4(0.0, 0.0, 0.0, border_alpha);
 	float4 orig = image.Sample(linear_clamp_sampler, uv);
 	float4 bf = LoadGpuParam(27.0);
-	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : bf.w;
+	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : 0.0;
 	return ApplyBeautyShared(
 		src_px, orig, bf, LoadGpuParam(28.0), LoadGpuParam(30.0),
 		LoadGpuParam(31.0), LoadGpuParam(32.0), LoadGpuParam(33.0),
@@ -586,7 +592,7 @@ float4 PSBeautyMaskPreviewGpu(VertData v_in) : TARGET
 	float4 no_cr = LoadGpuParam(41.0);
 	float4 ue_r_cr = LoadGpuParam(42.0);
 	float4 ue_l_cr = LoadGpuParam(43.0);
-	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : bf.w;
+	float use_ma = (use_mask_atlas > 0.5) ? 1.0 : 0.0;
 
 	float4 orig = image.Sample(linear_clamp_sampler, uv);
 	float2 raw_roi_uv = (src_px - broi.xy) / max(broi.zw, float2(1.0, 1.0));

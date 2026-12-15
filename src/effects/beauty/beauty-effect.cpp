@@ -48,7 +48,8 @@ void BeautyEffect::update(const FaceTrackingFrame& tracking,
     return;
   }
 
-  const BeautyMaskParams masks = mask_tracker_.update(tracking, timing);
+  const BeautyMaskParams masks =
+      mask_tracker_.update(tracking, timing, settings.beauty_mask_width, settings.beauty_mask_top);
   if (!masks.valid) {
     return;
   }

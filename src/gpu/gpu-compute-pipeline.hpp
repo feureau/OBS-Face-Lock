@@ -125,7 +125,12 @@ struct alignas(16) GpuFrameConfig {
   float beauty_under_eye = 0.0f;
   float beauty_eye_brightening = 0.0f;
   float beauty_teeth_whitening = 0.0f;
+  float beauty_mask_width = 0.0f;
+
+  float beauty_mask_top = 0.0f;
   float pad0 = 0.0f;
+  float pad1 = 0.0f;
+  float pad2 = 0.0f;
 };
 
 GpuFrameConfig build_gpu_frame_config(const FilterSettings& s,

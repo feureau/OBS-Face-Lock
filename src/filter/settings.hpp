@@ -125,6 +125,8 @@ struct FilterSettings {
   float beauty_shine_reduction = 0.0f;
   float beauty_eye_brightening = 0.0f;
   float beauty_teeth_whitening = 0.0f;
+  float beauty_mask_width = 0.0f;
+  float beauty_mask_top = 0.0f;
 
   int lost_face_hold_ms = 500;
   LostFaceAction lost_face_action = LostFaceAction::ReturnToBaseline;
